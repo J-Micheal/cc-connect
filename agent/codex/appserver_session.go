@@ -154,7 +154,7 @@ type appServerSession struct {
 	modelProvider  string
 	extraEnv       []string
 	codexHome      string
-	promptPreamble string
+	promptDelivery threadPrompts
 
 	events       chan core.Event
 	eventsMu     sync.RWMutex // publishers share the lock; Close owns channel closure
@@ -186,8 +186,8 @@ type appServerSession struct {
 	stateMu      sync.Mutex
 	pendingMsgs  []string
 	currentTurn  string
-	turnRevision uint64 // terminal notifications can precede the turn/start response
-	preambleSent bool
+	turnRevision uint64     // terminal notifications can precede the turn/start response
+	sendMu       sync.Mutex // serialize prompt selection through the turn/start acknowledgement
 
 	runtimeMu sync.RWMutex
 	usage     *core.UsageReport
@@ -199,7 +199,7 @@ const (
 	appServerUsageRefreshTimeout = 1500 * time.Millisecond
 )
 
-func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []string, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, systemPrompt string, appendPrompt string) (*appServerSession, error) {
+func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []string, url, workDir, model, effort, mode, resumeID, baseURL, modelProvider string, extraEnv []string, codexHome string, prompts *projectPrompts) (*appServerSession, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	s := &appServerSession{
 		cliBin:           cliBin,
@@ -213,13 +213,12 @@ func newAppServerSession(ctx context.Context, cliBin string, cliExtraArgs []stri
 		modelProvider:    modelProvider,
 		extraEnv:         append([]string(nil), extraEnv...),
 		codexHome:        strings.TrimSpace(codexHome),
-		promptPreamble:   buildCodexPromptPreamble(systemPrompt, appendPrompt),
+		promptDelivery:   threadPrompts{project: prompts},
 		events:           make(chan core.Event, 128),
 		ctx:              sessionCtx,
 		cancel:           cancel,
 		pending:          make(map[int64]chan rpcResponseEnvelope),
 		pendingApprovals: make(map[string]chan core.PermissionResult),
-		preambleSent:     resumeID != "" && resumeID != core.ContinueSession,
 	}
 	s.alive.Store(true)
 
@@ -491,12 +490,10 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 		return err
 	}
 
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
 	s.stateMu.Lock()
 	turnRevision := s.turnRevision
-	if !s.preambleSent {
-		prompt = prependCodexPromptPreamble(prompt, s.promptPreamble)
-		s.preambleSent = true
-	}
 	s.stateMu.Unlock()
 
 	threadID := s.CurrentSessionID()
@@ -504,6 +501,7 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 		return fmt.Errorf("codex app-server thread id is empty")
 	}
 
+	prompt, hash := s.promptDelivery.prepare(threadID, prompt)
 	input := appServerUserInput(prompt, imagePaths)
 
 	params := map[string]any{
@@ -527,6 +525,8 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 	if resp.Turn.ID == "" {
 		return fmt.Errorf("codex app-server turn/start returned empty turn id")
 	}
+
+	s.promptDelivery.accepted(threadID, hash)
 
 	s.stateMu.Lock()
 	if s.turnRevision != turnRevision {

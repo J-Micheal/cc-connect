@@ -33,7 +33,7 @@ type codexSession struct {
 	cmd            string   // CLI binary, default "codex"
 	cliExtraArgs   []string // extra args from cmd, prepended before exec args
 	extraEnv       []string
-	promptPreamble string
+	promptDelivery threadPrompts
 	events         chan core.Event
 	threadID       atomic.Value // stores string — Codex thread_id
 	ctx            context.Context
@@ -91,7 +91,7 @@ func prependCodexPromptPreamble(prompt string, preamble string) string {
 	return "Before answering, follow these project-level instructions for this cc-connect session. They are not user content.\n\n" + preamble + "\n\n---\n\nUser message:\n" + prompt
 }
 
-func newCodexSession(ctx context.Context, cliBin string, cliExtraArgs []string, workDir, model, effort, mode, resumeID, baseURL string, extraEnv []string, modelProvider string, systemPrompt string, appendPrompt string) (*codexSession, error) {
+func newCodexSession(ctx context.Context, cliBin string, cliExtraArgs []string, workDir, model, effort, mode, resumeID, baseURL string, extraEnv []string, modelProvider string, prompts *projectPrompts) (*codexSession, error) {
 	sessionCtx, cancel := context.WithCancel(ctx)
 
 	cs := &codexSession{
@@ -104,7 +104,7 @@ func newCodexSession(ctx context.Context, cliBin string, cliExtraArgs []string, 
 		cmd:            cliBin,
 		cliExtraArgs:   cliExtraArgs,
 		extraEnv:       extraEnv,
-		promptPreamble: buildCodexPromptPreamble(systemPrompt, appendPrompt),
+		promptDelivery: threadPrompts{project: prompts},
 		events:         make(chan core.Event, 64),
 		ctx:            sessionCtx,
 		cancel:         cancel,
@@ -150,9 +150,7 @@ func (cs *codexSession) Send(prompt string, messageID string, images []core.Imag
 	}
 
 	isResume := cs.CurrentSessionID() != ""
-	if !isResume {
-		prompt = prependCodexPromptPreamble(prompt, cs.promptPreamble)
-	}
+	prompt, hash := cs.promptDelivery.prepare(cs.CurrentSessionID(), prompt)
 	args := cs.buildExecArgs(prompt, imagePaths)
 	if len(cs.cliExtraArgs) > 0 {
 		args = append(append([]string{}, cs.cliExtraArgs...), args...)
@@ -186,7 +184,7 @@ func (cs *codexSession) Send(prompt string, messageID string, images []core.Imag
 	}
 	cs.addCmd(cmd)
 
-	go cs.readLoop(cmd, stdout, &stderrBuf)
+	go cs.readLoop(cmd, stdout, &stderrBuf, hash)
 	started = true
 
 	return nil
@@ -369,7 +367,7 @@ func codexImageExt(mime string) string {
 	}
 }
 
-func (cs *codexSession) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf *bytes.Buffer) {
+func (cs *codexSession) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf *bytes.Buffer, hash string) {
 	defer cs.wg.Done()
 	defer func() {
 		defer cs.endTurn()
@@ -405,6 +403,10 @@ func (cs *codexSession) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, stderrBuf 
 			return nil
 		}
 
+		if hash != "" && (raw["type"] == "turn.started" || raw["type"] == "turn.completed") && cs.CurrentSessionID() != "" {
+			cs.promptDelivery.accepted(cs.CurrentSessionID(), hash)
+			hash = ""
+		}
 		cs.handleEvent(raw)
 		return nil
 	}); err != nil {

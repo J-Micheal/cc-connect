@@ -206,6 +206,12 @@ func AgentSystemPromptForLang(lang Language) string {
 		agentSystemPromptFooter
 }
 
+// ProjectPromptReloader applies updated project instructions to future turns,
+// including turns in active and resumed conversations.
+type ProjectPromptReloader interface {
+	ReloadProjectPrompts(system, extra string)
+}
+
 // SystemPromptSupporter is an optional marker interface for agents that
 // natively inject AgentSystemPrompt() (e.g., via --append-system-prompt).
 // Agents that do NOT implement this need the instructions written to their

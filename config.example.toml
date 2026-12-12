@@ -1723,11 +1723,11 @@ app_secret = "your-feishu-app-secret"
 # reasoning_effort = "high"  # "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"
 #
 # Optional: project system prompt / 可选：项目系统提示
-# Codex has no native system-prompt flag, so cc-connect injects this as a
-# preamble prepended to your first message of each new session (resumed
-# sessions are not re-injected).
-# Codex 没有原生的系统提示参数，cc-connect 会将其作为前导内容注入到每个新
-# 会话的第一条消息之前（恢复的会话不会重复注入）。
+# After editing either prompt, reload the config in the management UI.
+# New and resumed threads receive updated instructions on their next turn.
+# cc-connect stores a hash per thread so unchanged prompts are sent only once.
+# 修改任一提示后，在管理端重新加载配置。新旧会话都会在下一轮收到更新。
+# cc-connect 按会话保存提示词哈希，内容不变时不重复注入。
 # system_prompt = "You are a helpful AI assistant that specializes in Python development."
 #
 # Optional: additional project instructions / 可选：追加的项目指令

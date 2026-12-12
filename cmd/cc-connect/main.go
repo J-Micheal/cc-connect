@@ -1787,7 +1787,7 @@ func setupLogger(level string, w io.Writer) {
 }
 
 // reloadConfig re-reads config.toml and applies hot-reloadable settings
-// (display, providers, commands) to the given engine.
+// (display, providers, project prompts, commands) to the given engine.
 func reloadConfig(configPath, projName string, engine *core.Engine) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -1811,6 +1811,19 @@ func reloadConfig(configPath, projName string, engine *core.Engine) (*core.Confi
 	}
 	if proj == nil {
 		return nil, fmt.Errorf("project %q not found in config", projName)
+	}
+
+	if target, ok := engine.GetAgent().(core.ProjectPromptReloader); ok && engine.GetAgent().Name() == proj.Agent.Type {
+		for _, key := range []string{"system_prompt", "append_system_prompt"} {
+			if value, present := proj.Agent.Options[key]; present {
+				if _, ok := value.(string); !ok {
+					return nil, fmt.Errorf("project %q: %s must be a string", projName, key)
+				}
+			}
+		}
+		system, _ := proj.Agent.Options["system_prompt"].(string)
+		extra, _ := proj.Agent.Options["append_system_prompt"].(string)
+		target.ReloadProjectPrompts(system, extra)
 	}
 
 	// Reload display config (includes legacy quiet → display mapping)
