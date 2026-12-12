@@ -1,0 +1,93 @@
+package wecom
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chenhg5/cc-connect/core"
+)
+
+func TestWSProgress_OneStreamPerCallback(t *testing.T) {
+	f := newWSQuotaFixture(t, quotaOptions(30, 100))
+	p := f.p
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rc := wsReplyContext{chatType: "group", chatID: "g", reqID: "request-a", state: &wsReplyState{}}
+	if p.StartProgressReply(ctx, rc, time.Now(), core.LangChinese) != nil {
+		t.Fatal("progress enabled by default")
+	}
+	p.liveProgress = true
+	if p.StartProgressReply(ctx, rc, time.Now(), core.LangChinese).Finish("fast") || f.count("aibot_respond_msg") != 0 {
+		t.Fatal("fast task must use normal delivery")
+	}
+	start := func(id string, lifetime time.Duration) *wsProgressReply {
+		rc.reqID = id
+		rc.state = &wsReplyState{}
+		r := &wsProgressReply{p: p, ctx: ctx, rc: rc, started: time.Now(), streamID: id + "-stream", tr: core.NewI18n(core.LangChinese),
+			summary: "我在排查日志。", stop: make(chan struct{}), done: make(chan struct{})}
+		go r.run(0, 10*time.Millisecond, lifetime)
+		return r
+	}
+	wait := func(count int) {
+		t.Helper()
+		for f.count("aibot_respond_msg") < count {
+			select {
+			case <-ctx.Done():
+				t.Fatal("missing progress frame", count)
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	a := start("a", time.Minute)
+	wait(1)
+	a.Update("已查询日志，正在查看代码。")
+	wait(2)
+	if !a.Finish("正式答案") {
+		t.Fatal("final was not delivered")
+	}
+	b := start("b", 40*time.Millisecond)
+	select {
+	case <-b.done:
+	case <-ctx.Done():
+		t.Fatal("expired stream not closed")
+	}
+	if b.Finish("late answer") {
+		t.Fatal("late answer should use normal delivery")
+	}
+	c := start("c", time.Minute)
+	wait(6)
+	if c.Finish(strings.Repeat("长", 7000)) {
+		t.Fatal("oversized answer should use chunked delivery")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.frames) != 7 {
+		t.Fatalf("got %d frames", len(f.frames))
+	}
+	for i, expected := range []struct {
+		id, content string
+		finish      bool
+	}{
+		{"a", "排查日志", false}, {"a", "查看代码", false}, {"a", "正式答案", true},
+		{"b", "排查日志", false}, {"b", "单独发", true}, {"c", "排查日志", false}, {"c", "回复较长", true},
+	} {
+		frame := f.frames[i]
+		var body struct {
+			MsgType string
+			Stream  struct {
+				ID, Content string
+				Finish      bool
+			}
+		}
+		if err := json.Unmarshal(frame.Body, &body); err != nil {
+			t.Fatal(err)
+		}
+		if frame.Headers.ReqID != expected.id || frame.Cmd != "aibot_respond_msg" || body.MsgType != "stream" || body.Stream.ID != expected.id+"-stream" ||
+			body.Stream.Finish != expected.finish || !strings.Contains(body.Stream.Content, expected.content) || (i == 2 && body.Stream.Content != expected.content) {
+			t.Fatalf("invalid stream frame %d: %s", i, frame.Body)
+		}
+	}
+}

@@ -1675,6 +1675,7 @@ app_secret = "your-feishu-app-secret"
 # bot_id = "your-bot-id"
 # bot_secret = "your-bot-secret"
 # ws_url = "wss://your-wecom-host:port/im_openws?bizid=10001"  # optional / 可选：私有化部署 WebSocket 地址，留空默认公有云 wss://openws.work.weixin.qq.com
+# live_progress = false  # Update a single streaming reply during long tasks with display.final_only / 仅发最终结果模式下原地刷新长任务进度
 # attachment_merge_window_ms = 3000  # Merge a standalone upload with its next instruction; 0 disables merging / 单独上传附件后等待说明的时间，0 关闭合并
 # directory_corp_id = "your-corp-id" # Optional sender lookup with a persistent local cache / 可选：查发送人姓名并保存到本地缓存
 # directory_secret_file = "/path/to/wecom-app-secret" # File containing the self-built application Secret / 存放自建应用 Secret 的文件

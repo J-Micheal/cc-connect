@@ -1469,6 +1469,7 @@ func (s *appServerSession) acceptsTurnNotification(method, threadID, turnID stri
 
 func (s *appServerSession) handleItemStarted(item map[string]any) {
 	itemType, _ := item["type"].(string)
+	itemID, _ := item["id"].(string)
 	if itemType == "" {
 		return
 	}
@@ -1483,29 +1484,30 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 	switch itemType {
 	case "commandExecution":
 		command, _ := item["command"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Bash", ToolInput: command})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "Bash", ToolInput: command})
 
 	case "mcpToolCall":
 		server, _ := item["server"].(string)
 		tool, _ := item["tool"].(string)
 		name := strings.Trim(strings.Join([]string{server, tool}, ":"), ":")
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
 
 	case "webSearch":
 		query, _ := item["query"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "WebSearch", ToolInput: query})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "WebSearch", ToolInput: query})
 
 	case "dynamicToolCall":
 		tool, _ := item["tool"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: tool, ToolInput: appServerJSON(item["arguments"])})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: tool, ToolInput: appServerJSON(item["arguments"])})
 
 	case "fileChange":
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Patch", ToolInput: appServerJSON(item["changes"])})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "Patch", ToolInput: appServerJSON(item["changes"])})
 	}
 }
 
 func (s *appServerSession) handleItemCompleted(item map[string]any) {
 	itemType, _ := item["type"].(string)
+	itemID, _ := item["id"].(string)
 	if itemType == "" {
 		return
 	}
@@ -1523,6 +1525,10 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		}
 		text, _ := item["text"].(string)
 		if strings.TrimSpace(text) != "" {
+			if item["phase"] == "commentary" {
+				s.emit(core.Event{Type: core.EventCommentary, Content: text})
+				return
+			}
 			s.stateMu.Lock()
 			s.pendingMsgs = append(s.pendingMsgs, text)
 			s.stateMu.Unlock()
@@ -1540,6 +1546,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, exitCodePtr)
 		s.emit(core.Event{
 			Type:         core.EventToolResult,
+			RequestID:    itemID,
 			ToolName:     "Bash",
 			ToolInput:    command,
 			ToolResult:   truncate(strings.TrimSpace(output), 500),
@@ -1558,6 +1565,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
+			RequestID:   itemID,
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
@@ -1568,6 +1576,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		query, _ := item["query"].(string)
 		s.emit(core.Event{
 			Type:       core.EventToolResult,
+			RequestID:  itemID,
 			ToolName:   "WebSearch",
 			ToolResult: truncate(strings.TrimSpace(query), 500),
 		})
@@ -1579,6 +1588,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
+			RequestID:   itemID,
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),

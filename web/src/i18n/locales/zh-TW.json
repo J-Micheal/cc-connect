@@ -529,6 +529,7 @@
       "idle": "歷史記錄"
     },
     "event": {
+      "commentary": "進度說明",
       "thinking": "思考狀態",
       "tool_use": "呼叫工具",
       "tool_result": "工具執行結果",

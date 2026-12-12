@@ -3746,3 +3746,78 @@ func TestCUJ_B13_PrivateSessionCommandsNeverCrossUsers(t *testing.T) {
 		})
 	}
 }
+
+type cujProgressPlatform struct {
+	stubPlatformEngine
+	results chan cujProgressReply
+}
+type cujProgressReply struct {
+	owner   string
+	updates []string
+	final   string
+	results chan cujProgressReply
+}
+
+func (p *cujProgressPlatform) StartProgressReply(_ context.Context, rc any, _ time.Time, _ Language) ProgressReply {
+	return &cujProgressReply{owner: rc.(string), results: p.results}
+}
+func (r *cujProgressReply) Update(text string) { r.updates = append(r.updates, text) }
+func (r *cujProgressReply) Finish(text string) bool {
+	r.final = text
+	r.results <- *r
+	return true
+}
+
+func TestCUJ_I8_ProgressKeepsQueuedRepliesSeparate(t *testing.T) {
+	p := &cujProgressPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}, results: make(chan cujProgressReply, 4)}
+	s := &asyncInputSession{events: make(chan Event, 16)}
+	e := NewEngine("demo", &controllableAgent{nextSession: s}, []Platform{p}, t.TempDir()+"/sessions.json", LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	e.SetDisplayConfig(DisplayCfg{FinalOnly: true})
+	e.SetReplyFooterEnabled(false)
+	e.SetShowContextIndicator(false)
+	e.SetShowWorkdirIndicator(false)
+	send := func(id string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:one", Platform: p.Name(), UserID: "one", Content: "task " + id, MessageID: id, ReplyCtx: id})
+	}
+	started := func(n int) {
+		waitAsyncInput(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.sent) == n })
+	}
+	finish := func(answer string) cujProgressReply {
+		t.Helper()
+		s.events <- Event{Type: EventResult, Done: true, Content: answer}
+		select {
+		case r := <-p.results:
+			return r
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing progress final")
+			return cujProgressReply{}
+		}
+	}
+	send("first")
+	started(1)
+	send("second")
+	ok := true
+	s.events <- Event{Type: EventThinking, Content: "private reasoning"}
+	s.events <- Event{Type: EventCommentary, Content: "我先核对日志时间。"}
+	s.events <- Event{Type: EventToolUse, ToolName: "MCP", ToolInput: "logs:search_logs\nprivate arguments", RequestID: "one"}
+	s.events <- Event{Type: EventToolResult, ToolResult: "private data", ToolSuccess: &ok, RequestID: "one"}
+	s.events <- Event{Type: EventCommentary, Content: "token=private"}
+	s.events <- Event{Type: EventToolUse, ToolName: "Bash", ToolInput: "rg private file.go", RequestID: "two"}
+	first := finish("final one")
+	updates := strings.Join(first.updates, "\n")
+	if first.owner != "first" || first.final != "final one" || strings.Contains(updates, "private") ||
+		!strings.Contains(updates, "我先核对日志时间。") || !strings.Contains(updates, "已查询日志") || !strings.Contains(updates, "查看相关代码") {
+		t.Fatalf("incorrect first turn %+v", first)
+	}
+	started(2)
+	s.events <- Event{Type: EventToolUse, ToolName: "query_metrics"}
+	second := finish("final two")
+	if second.owner != "second" || second.final != "final two" || len(second.updates) != 1 || !strings.Contains(second.updates[0], "监控指标") || strings.Contains(second.updates[0], "日志") {
+		t.Fatalf("progress leaked across queued turns %+v", second)
+	}
+	waitAsyncInput(t, func() bool { return !e.sessions.GetOrCreateActive("test:one").Busy() })
+	if strings.Contains(strings.Join(p.getSent(), "\n"), "final ") || len(p.results) > 0 {
+		t.Fatal("extra final reply")
+	}
+}

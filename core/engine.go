@@ -4464,6 +4464,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	e.progress.begin(msg, session, lockGen, turnStart)
 
 	e.i18n.DetectAndSet(msg.Content)
+	// Session startup and resume can take longer than the first progress
+	// delay. Attach to this accepted turn before waiting on the agent.
+	progress := e.startTurnProgress(p, msg.ReplyCtx, turnStart)
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -4472,7 +4475,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, sessionOwnerKey)
 	if state == nil {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageDiscardedBySessionReset))
+		if !progress.finish(e.i18n.T(MsgMessageDiscardedBySessionReset)) {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageDiscardedBySessionReset))
+		}
 		return // /new or /cancel retired this turn before its process could start.
 	}
 	// Persist only accepted messages. A turn retired during startup must not
@@ -4507,7 +4512,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 
 	if state.agentSession == nil {
 		e.progress.observe(session, lockGen, Event{Type: EventError, Content: e.i18n.T(MsgFailedToStartAgentSession)}, time.Now())
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
+		if !progress.finish(e.i18n.T(MsgFailedToStartAgentSession)) {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
+		}
 		e.notifyDroppedQueuedMessages(state, fmt.Errorf("failed to start agent session"))
 		return
 	}
@@ -4593,7 +4600,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		sendDone <- err
 	}()
 
-	e.processInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen)
+	e.runInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen, progress)
 	if elapsed := time.Since(sendStart); elapsed >= slowAgentSend {
 		slog.Warn("slow agent send", "elapsed", elapsed, "session", msg.SessionKey, "content_len", len(msg.Content))
 	}
@@ -6108,6 +6115,14 @@ func (e *Engine) agentErrorReply(err error) (string, string) {
 
 func (e *Engine) processInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64) {
 	state.mu.Lock()
+	p := state.platform
+	state.mu.Unlock()
+	progress := e.startTurnProgress(p, replyCtx, turnStart)
+	e.runInteractiveEvents(state, session, sessions, sessionKey, msgID, turnStart, stopTypingFn, sendDone, replyCtx, lockGen, progress)
+}
+
+func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64, progress *turnProgress) {
+	state.mu.Lock()
 	deliveryLabel := state.deliveryLabel
 	state.mu.Unlock()
 	if msgID != "" {
@@ -6190,6 +6205,13 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	cp := newCompactProgressWriter(e.ctx, state.platform, state.replyCtx, e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
 	state.mu.Unlock()
 
+	defer func() { progress.finish(e.i18n.T(MsgExecutionStopped)) }()
+	sendTerminal := func(p Platform, text string) {
+		if !progress.finish(text) {
+			e.send(p, replyCtx, text)
+		}
+	}
+
 	// Send instant confirmation reply if enabled and no streaming card is active.
 	// Streaming cards provide their own "processing" indicator, so instant reply
 	// is only needed when the platform doesn't support cards or card creation failed.
@@ -6266,7 +6288,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				state.mu.Lock()
 				p := state.platform
 				state.mu.Unlock()
-				e.send(p, replyCtx, userMsg)
+				sendTerminal(p, userMsg)
 				return
 			}
 			continue
@@ -6280,7 +6302,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.eventsNeedResync = true
 			p := state.platform
 			state.mu.Unlock()
-			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgAgentIdleTimeout), e.eventIdleTimeout))
+			sendTerminal(p, fmt.Sprintf(e.i18n.T(MsgAgentIdleTimeout), e.eventIdleTimeout))
 			e.notifyDroppedQueuedMessagesWithText(state, e.i18n.T(MsgQueuedMessageTimedOut))
 			e.cleanupInteractiveState(sessionKey, state)
 			return
@@ -6294,7 +6316,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.mu.Lock()
 			p := state.platform
 			state.mu.Unlock()
-			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError),
+			sendTerminal(p, fmt.Sprintf(e.i18n.T(MsgError),
 				fmt.Sprintf("agent turn exceeded maximum time (%v), stopping", e.maxTurnTime)))
 
 			// Two-phase shutdown: first try a graceful stop so the agent can
@@ -6395,6 +6417,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		}
 
 		e.progress.observe(session, lockGen, event, time.Now())
+		progress.observe(event)
 		if e.display.FinalOnly {
 			switch event.Type {
 			case EventToolUse:
@@ -6883,6 +6906,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					UpdatedInput: event.ToolInputRaw,
 				})
 				e.progress.resume(session, lockGen, time.Now())
+				progress.resume()
 				continue
 			}
 
@@ -6965,6 +6989,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 			<-pending.Resolved
 			e.progress.resume(session, lockGen, time.Now())
+			progress.resume()
 			slog.Info("permission resolved", "request_id", event.RequestID)
 
 			// The stream preview was frozen+detached when this permission
@@ -7282,8 +7307,20 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 			replyStart := time.Now()
 
-			// --- StreamingCard path ---
-			if streamCard != nil && !streamCard.Failed() {
+			// Hand the complete, rendered answer to the original progress
+			// reply before the ordinary chunking path. Never display NO_REPLY.
+			delivered := false
+			if progress != nil {
+				if isSilent || suppressDuplicate {
+					progress.finish(e.i18n.T(MsgProgressEnded))
+				} else {
+					body := e.renderOutgoingContentForWorkspace(p, appendReplyFooter(fullResponse, statusFooter), workspaceDir)
+					delivered = progress.finish(body)
+				}
+			}
+			if delivered {
+				slog.Debug("final answer delivered in progress reply", "response_len", len(fullResponse))
+			} else if streamCard != nil && !streamCard.Failed() {
 				sp.finish("", "") // cleanup preview (should be no-op if card was active)
 				// Silent reply: never render the NO_REPLY marker into the card.
 				// cardAnswerText holds only the text streamed BEFORE the marker
@@ -7587,6 +7624,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				// it for the reply quote. Without this reassignment, msg2's
 				// reply would quote msg1's bubble.
 				replyCtx = queued.replyCtx
+				progress = nil
+				if !synthetic {
+					progress = e.startTurnProgress(queued.platform, replyCtx, turnStart)
+				}
 				// Rich-mode per-turn state must reset too — otherwise EventText for
 				// the queued message would StreamRichCardText against the previous
 				// turn's cardID, overwriting that card's body with the new turn's
@@ -7705,7 +7746,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					Platform:   p.Name(),
 					Error:      event.Error.Error(),
 				})
-				e.send(p, replyCtx, userMsg)
+				sendTerminal(p, userMsg)
 			}
 			// Only drop queued messages if the agent session is dead.
 			// Some agents (e.g. Codex) emit EventError for per-turn failures
@@ -7729,7 +7770,7 @@ channelClosed:
 		state.mu.Lock()
 		p := state.platform
 		state.mu.Unlock()
-		e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError), "agent process exited"))
+		sendTerminal(p, fmt.Sprintf(e.i18n.T(MsgError), "agent process exited"))
 		return
 	}
 

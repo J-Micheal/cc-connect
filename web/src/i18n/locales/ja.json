@@ -529,6 +529,7 @@
       "idle": "保存済み"
     },
     "event": {
+      "commentary": "進捗状況",
       "thinking": "思考状態",
       "tool_use": "ツール開始",
       "tool_result": "ツール結果",

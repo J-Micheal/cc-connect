@@ -529,6 +529,7 @@
       "idle": "Guardado"
     },
     "event": {
+      "commentary": "Avance",
       "thinking": "Estado de procesamiento",
       "tool_use": "Inicio de herramienta",
       "tool_result": "Resultado de herramienta",
