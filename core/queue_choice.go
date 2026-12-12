@@ -414,12 +414,21 @@ func queueChoiceTerminalMessage(status queueChoiceState) MsgKey {
 	return ""
 }
 
+func queuedMessageReady(q queuedMessage) bool {
+	status := queueEntryStatus(q)
+	return status != queueChoiceSending && status != queueChoiceUnknown
+}
+
+func hasReadyQueuedMessageLocked(state *interactiveState) bool {
+	return slices.ContainsFunc(state.pendingMessages, queuedMessageReady)
+}
+
 // Called with state.mu held by every queue drain. Held entries do not block
 // unrelated ready work; uncertain input is never silently resubmitted.
 func (e *Engine) popReadyQueuedMessageLocked(state *interactiveState) (queuedMessage, bool) {
 	for i := 0; i < len(state.pendingMessages); {
 		q := state.pendingMessages[i]
-		if q.choice != nil && (q.choice.status == queueChoiceSending || q.choice.status == queueChoiceUnknown) {
+		if !queuedMessageReady(q) {
 			i++
 			continue
 		}
@@ -447,13 +456,7 @@ func (e *Engine) wakeQueueAfterChoice(state *interactiveState, key, sessionKey s
 	state.mu.Lock()
 	session, agent, workspace := state.busySession, state.agent, state.workspaceDir
 	stopped := state.stopped
-	ready := false
-	for _, q := range state.pendingMessages {
-		if status := queueEntryStatus(q); status != queueChoiceSending && status != queueChoiceUnknown {
-			ready = true
-			break
-		}
-	}
+	ready := hasReadyQueuedMessageLocked(state)
 	state.mu.Unlock()
 	if !current || stopped || !ready || session == nil || sessions.GetOrCreateActive(sessionKey) != session {
 		return

@@ -435,7 +435,9 @@ type Message struct {
 	ChannelID    string
 	UserID       string
 	UserName     string
+	ChatID       string // source chat ID, when distinct from ChannelID
 	ChatName     string // human-readable chat/group name (optional)
+	ChatType     string // source chat type, when supplied by the platform
 	Content      string
 	Images       []ImageAttachment   // attached images (if any)
 	Files        []FileAttachment    // attached files (if any)
@@ -450,7 +452,9 @@ type Message struct {
 	LegacyChannelKey string
 	ReplyCtx         any    // platform-specific context needed for replying
 	FromVoice        bool   // true if message originated from voice transcription
+	SilentEmpty      bool   // suppress fallback reply for an empty synthetic turn
 	ModeOverride     string // if set, temporarily override agent permission mode for this message
+	DeliveryLabel    string // displayed on an automated final reply; not sent to the agent
 	// IsPermissionResponse is set by inline-button / card-action paths in
 	// platforms when a synthesized message is forwarded as a permission
 	// decision (e.g. Telegram handleCallbackQuery for perm:allow/deny,
@@ -469,6 +473,14 @@ type Message struct {
 
 	// QuotedContent is the explicit quote text, separate from model-facing metadata.
 	QuotedContent string
+	// CardAnswerRendered is set by platforms whose card/button callback both
+	// forwards the answer and replaces the original card with the rendered
+	// result in the callback response (e.g. Feishu askq: option clicks and
+	// askq_text form submits). The engine then skips the "✅ question: answer"
+	// chat echo, which would otherwise duplicate a result the user can already
+	// see in the card. Plain-text answers and platforms without in-place card
+	// updates leave it false and keep the echo.
+	CardAnswerRendered bool
 }
 
 // EventType distinguishes different kinds of agent output.
@@ -519,6 +531,16 @@ type UserQuestionOption struct {
 	Description string `json:"description"`
 }
 
+// ResultStatus is explicit terminal outcome evidence from an agent protocol.
+// The zero value means the protocol did not establish success or failure.
+type ResultStatus string
+
+const (
+	ResultStatusUnknown ResultStatus = ""
+	ResultStatusSuccess ResultStatus = "success"
+	ResultStatusError   ResultStatus = "error"
+)
+
 // Event represents a single piece of agent output streamed back to the engine.
 type Event struct {
 	Type                     EventType
@@ -534,6 +556,7 @@ type Event struct {
 	RequestID                string         // unique request ID for EventPermissionRequest
 	Questions                []UserQuestion // populated when ToolName == "AskUserQuestion"
 	Done                     bool
+	ResultStatus             ResultStatus // terminal evidence; absent is unknown, not success
 	Error                    error
 	InputTokens              int // token usage from agent result events
 	OutputTokens             int
