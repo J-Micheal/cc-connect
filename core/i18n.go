@@ -582,6 +582,10 @@ const (
 	MsgPsNoSession             MsgKey = "ps_no_session"
 	MsgAttachmentReceiveFailed MsgKey = "attachment_receive_failed"
 
+	MsgQueueCardTitle      MsgKey = "queue_card_title"
+	MsgQueueCardHint       MsgKey = "queue_card_hint"
+	MsgQueueCardKeep       MsgKey = "queue_card_keep"
+	MsgQueueCardSteer      MsgKey = "queue_card_steer"
 	MsgQueueChoicePrompt   MsgKey = "queue_choice_prompt"
 	MsgQueueChoiceKeep     MsgKey = "queue_choice_keep"
 	MsgQueueChoiceSending  MsgKey = "queue_choice_sending"
@@ -768,6 +772,34 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "附件接收失敗，本次請求尚未交給 AI。請重新上傳附件並傳送處理說明。",
 		LangJapanese:           "添付ファイルを受信できませんでした。このリクエストは AI に送信していません。添付ファイルと指示を再送信してください。",
 		LangSpanish:            "No se pudo recibir un archivo adjunto. Esta solicitud no se ha enviado a la IA. Vuelve a subir el archivo y envía de nuevo las instrucciones.",
+	},
+	MsgQueueCardTitle: {
+		LangEnglish:            "Task running · #%d in queue",
+		LangChinese:            "任务执行中，已排在第 %d 位",
+		LangTraditionalChinese: "任務執行中，已排在第 %d 位",
+		LangJapanese:           "タスク実行中・待機順 %d 番目",
+		LangSpanish:            "Tarea activa · puesto %d en cola",
+	},
+	MsgQueueCardHint: {
+		LangEnglish:            "No action is needed to stay in the queue. To add this message to the running task, choose “Supplement”.",
+		LangChinese:            "不操作会继续排队。想把这条消息加到当前任务，请点「补充引导」。",
+		LangTraditionalChinese: "不操作會繼續排隊。想把這則訊息加到目前的任務，請點「補充引導」。",
+		LangJapanese:           "そのまま待機するか、「補足する」で実行中のタスクに追加できます。",
+		LangSpanish:            "Si no eliges nada, el mensaje seguirá en cola. Pulsa «Complementar» para añadirlo a la tarea en curso.",
+	},
+	MsgQueueCardKeep: {
+		LangEnglish:            "Keep queued",
+		LangChinese:            "保持排队",
+		LangTraditionalChinese: "保持排隊",
+		LangJapanese:           "待機を継続",
+		LangSpanish:            "Seguir en cola",
+	},
+	MsgQueueCardSteer: {
+		LangEnglish:            "Supplement",
+		LangChinese:            "补充引导",
+		LangTraditionalChinese: "補充引導",
+		LangJapanese:           "補足する",
+		LangSpanish:            "Complementar",
 	},
 	MsgQueueChoicePrompt: {
 		LangEnglish:            "A task is running. This message is queued at position %d.\nMessage: %s\n\n1. Keep queued: run it after earlier requests; this is also the default without a reply.\n2. Supplement the current task: remove this request from the queue and deliver its text to the original task.\n\nQuote this prompt and reply 1 or 2. Mention the bot in group chats.",

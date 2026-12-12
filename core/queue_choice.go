@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -156,14 +157,52 @@ func (e *Engine) offerQueueChoiceLocked(state *interactiveState, p Platform, msg
 	q.choice = c
 }
 
-// Queue choices are handled before AI questions and permissions. Only explicit
-// quotes are consumed; a bare "1" or "2" remains an ordinary user message.
+func (e *Engine) replyQueueChoice(p Platform, replyCtx any, id string, depth int, summary string) {
+	if sender, ok := p.(QueueChoiceCardSender); ok {
+		if err := e.waitOutgoing(p); err != nil {
+			return
+		}
+		card := NewCard().
+			Title(e.i18n.Tf(MsgQueueCardTitle, depth), "blue").
+			Markdown(progressText(summary, 80)).
+			Note(e.i18n.T(MsgQueueCardHint)).
+			Buttons(DefaultBtn(e.i18n.T(MsgQueueCardKeep), "1"), PrimaryBtn(e.i18n.T(MsgQueueCardSteer), "2")).
+			Build()
+		ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+		err := sender.ReplyQueueChoice(ctx, replyCtx, id, card)
+		cancel()
+		if err == nil {
+			return
+		}
+		slog.Warn("queue card unavailable, using quoted text", "platform", p.Name(), "error", err)
+	}
+	e.reply(p, replyCtx, queueChoiceMessage(id, e.i18n.Tf(MsgQueueChoicePrompt, depth, progressText(summary, 160))))
+}
+
+func (e *Engine) replyQueueResult(p Platform, msg *Message, id string, k MsgKey) {
+	text := e.i18n.T(k)
+	// An uncertain delivery requires a separate, explicit quoted confirmation.
+	if msg.QueueChoiceID == "" || k == MsgQueueChoiceUnknown {
+		text = queueChoiceMessage(id, text)
+	}
+	if msg.QueueChoiceID != "" {
+		e.send(p, msg.ReplyCtx, text)
+		return
+	}
+	e.reply(p, msg.ReplyCtx, text)
+}
+
+// Only explicit quotes and button callbacks count. A bare "1" or "2" remains
+// an ordinary user message.
 func (e *Engine) handleQueueChoice(p Platform, msg *Message, content, key string, sessions *SessionManager) bool {
-	id := quotedQueueChoiceID(msg.QuotedContent)
+	id := msg.QueueChoiceID
+	if id == "" {
+		id = quotedQueueChoiceID(msg.QuotedContent)
+	}
 	if id == "" {
 		return false
 	}
-	reply := func(k MsgKey) { e.reply(p, msg.ReplyCtx, queueChoiceMessage(id, e.i18n.T(k))) }
+	reply := func(k MsgKey) { e.replyQueueResult(p, msg, id, k) }
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[key]
 	e.interactiveMu.Unlock()
@@ -196,6 +235,11 @@ func (e *Engine) handleQueueChoice(p Platform, msg *Message, content, key string
 		c.status = queueChoiceExpired
 		state.mu.Unlock()
 		reply(MsgQueueChoiceExpired)
+		return true
+	}
+	if msg.QueueChoiceID != "" && c.status == queueChoiceUnknown {
+		state.mu.Unlock()
+		reply(MsgQueueChoiceUnknown)
 		return true
 	}
 	if content == "1" {
@@ -267,7 +311,7 @@ func validateQueueChoice(c *queueChoice, msg *Message, content string) MsgKey {
 
 // The caller holds state.mu; this method releases it before any network I/O.
 func (e *Engine) steerQueuedChoice(p Platform, msg *Message, state *interactiveState, c *queueChoice, q queuedMessage, key string, sessions *SessionManager) {
-	reply := func(k MsgKey) { e.reply(p, msg.ReplyCtx, queueChoiceMessage(c.id, e.i18n.T(k))) }
+	reply := func(k MsgKey) { e.replyQueueResult(p, msg, c.id, k) }
 	if c.status == queueChoiceUnknown {
 		state.mu.Unlock()
 		reply(MsgQueueChoiceUnknown)

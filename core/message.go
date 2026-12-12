@@ -473,6 +473,8 @@ type Message struct {
 
 	// QuotedContent is the explicit quote text, separate from model-facing metadata.
 	QuotedContent string
+	// QueueChoiceID identifies a platform button click, never ordinary user text.
+	QueueChoiceID string `json:"-"`
 	// CardAnswerRendered is set by platforms whose card/button callback both
 	// forwards the answer and replaces the original card with the rendered
 	// result in the callback response (e.g. Feishu askq: option clicks and

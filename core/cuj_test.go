@@ -500,6 +500,69 @@ func TestCUJ_A11_BusyQueueChoicesAndStatus(t *testing.T) {
 	}
 }
 
+type cujQueueCards struct {
+	queueChoicePlatform
+	id   string
+	card *Card
+}
+
+func (p *cujQueueCards) ReplyQueueChoice(_ context.Context, _ any, id string, card *Card) error {
+	if p.card != nil {
+		return errors.New("card rejected")
+	}
+	p.id, p.card = id, card
+	return nil
+}
+
+func TestCUJ_A11_QueueButtonsAndTextFallback(t *testing.T) {
+	p := &cujQueueCards{}
+	p.n = "quoted"
+	s := &queueChoiceSession{asyncInputSession: asyncInputSession{events: make(chan Event, 8)}, outcome: TurnSteerAccepted}
+	e := NewEngine("buttons", &controllableAgent{nextSession: s}, []Platform{p}, t.TempDir()+"/sessions.json", LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	send := func(text, id string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "quoted:chat:alice", Platform: p.Name(), UserID: "alice",
+			Content: text, QueueChoiceID: id, ReplyCtx: "group"})
+	}
+	send("initial", "")
+	waitAsyncInput(t, func() bool { return s.ActiveTurnID() != "" })
+	send("add details", "")
+	if p.id == "" || p.card == nil {
+		t.Fatal("no queue card")
+	}
+	if got := p.card.RenderText(); !strings.Contains(got, "add details") || !strings.Contains(got, "[保持排队]  [补充引导]") || strings.Contains(got, "回复 1") {
+		t.Fatalf("unexpected card %q", got)
+	}
+	send("1", p.id)
+	send("2", p.id)
+	send("2", p.id)
+	send("next", "") // the second card fails, so a quoted text option must appear
+	text := strings.Join(p.getSent(), "\n")
+	for _, want := range []string{e.i18n.T(MsgQueueChoiceKeep), e.i18n.T(MsgQueueChoiceSteered), "回复 1 或 2"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in %q", want, text)
+		}
+	}
+	if strings.Count(text, "回复 1 或 2") != 1 {
+		t.Fatalf("unexpected fallback prompt: %q", text)
+	}
+	s.mu.Lock()
+	if len(s.steered) != 1 || !strings.Contains(s.steered[0], "add details") {
+		t.Errorf("button delivery: %v", s.steered)
+	}
+	s.mu.Unlock()
+	s.events <- Event{Type: EventResult, Content: "done", Done: true}
+	waitAsyncInput(t, func() bool { return s.ActiveTurnID() == "turn-2" })
+	send("2", p.id)
+	s.events <- Event{Type: EventResult, Content: "finished", Done: true}
+	waitAsyncInput(t, func() bool { return !e.sessions.GetOrCreateActive("quoted:chat:alice").Busy() })
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.steered) != 1 || len(s.sent) != 2 || !strings.Contains(s.sent[1], "next") {
+		t.Fatalf("old card affected next task: %v %v", s.sent, s.steered)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Helper types: cujAgent + cujAgentSession give per-CUJ control over what the
 // agent "replies" for each user prompt, without bringing up a real LLM.

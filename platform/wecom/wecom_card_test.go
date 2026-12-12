@@ -1,6 +1,7 @@
 package wecom
 
 import (
+	"context"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -230,5 +231,69 @@ func TestBuildWeComTemplateCard_ButtonCardWithoutHeaderGetsTitle(t *testing.T) {
 	mainTitle, ok := payload["main_title"].(map[string]string)
 	if !ok || strings.TrimSpace(mainTitle["title"]) == "" {
 		t.Fatalf("button card without header must still carry main_title, got %v", payload["main_title"])
+	}
+}
+
+func TestWSQueueCard_BindsClickToSenderAndChat(t *testing.T) {
+	f := newWSQuotaFixture(t, quotaOptions(10, 100))
+	p := f.p
+	p.allowFrom = "*"
+	messages := make(chan *core.Message, 8)
+	p.handler = func(_ core.Platform, msg *core.Message) { messages <- msg }
+	rc := wsReplyContext{reqID: "callback", chatID: "team", userID: "alice", chatType: "group", state: &wsReplyState{}}
+	card := core.NewCard().Title("Busy", "blue").Buttons(core.DefaultBtn("Keep", "1"), core.PrimaryBtn("Supplement", "2")).Build()
+	if err := p.ReplyQueueChoice(context.Background(), rc, "ABCDEFGHIJ", card); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	frame := f.frames[0]
+	f.mu.Unlock()
+	var body struct {
+		Card struct {
+			Task    string `json:"task_id"`
+			Buttons []struct {
+				Key string `json:"key"`
+			} `json:"button_list"`
+		} `json:"template_card"`
+	}
+	if err := json.Unmarshal(frame.Body, &body); err != nil || frame.Cmd != "aibot_respond_msg" || frame.Headers.ReqID != rc.reqID || body.Card.Task == "" || len(body.Card.Buttons) != 2 {
+		t.Fatalf("unexpected queue card: %s, %v", frame.Body, err)
+	}
+	click := func(msgID, user, chat, task, key string, nested bool) {
+		event := map[string]any{"event_key": key, "task_id": task}
+		if nested {
+			event = map[string]any{"template_card_event": event}
+		}
+		event["eventtype"] = "template_card_event"
+		raw, err := json.Marshal(map[string]any{"msgid": msgID, "from": map[string]string{"userid": user}, "chatid": chat, "event": event})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.handleFrame(wsFrame{Cmd: "aibot_event_callback", Body: raw})
+	}
+	task, keep, steer := body.Card.Task, body.Card.Buttons[0].Key, body.Card.Buttons[1].Key
+	click("wrong-user", "bob", "team", task, steer, false)
+	click("wrong-chat", "alice", "other", task, steer, false)
+	click("wrong-task", "alice", "team", task+"x", steer, false)
+	click("invalid", "alice", "team", task, "perm:allow", false)
+	click("first", "alice", "team", task, keep, false)
+	click("first", "alice", "team", task, keep, false)
+	click("second", "alice", "", task, steer, true)
+	want := map[string]string{"queue-event:first": "1", "queue-event:second": "2"}
+	for len(want) > 0 {
+		select {
+		case msg := <-messages:
+			if msg.SessionKey != "wecom:team:alice" || msg.UserID != "alice" || msg.QueueChoiceID != "ABCDEFGHIJ" || msg.Content != want[msg.MessageID] || msg.IsPermissionResponse || msg.ReplyCtx != rc {
+				t.Fatalf("unexpected click: %+v", msg)
+			}
+			delete(want, msg.MessageID)
+		case <-time.After(time.Second):
+			t.Fatalf("missing clicks: %v", want)
+		}
+	}
+	select {
+	case msg := <-messages:
+		t.Fatalf("invalid or repeated click delivered: %+v", msg)
+	case <-time.After(30 * time.Millisecond):
 	}
 }

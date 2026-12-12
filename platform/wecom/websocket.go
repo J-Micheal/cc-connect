@@ -52,6 +52,7 @@ type WSPlatform struct {
 	inboundStopped        bool
 	attachmentMergeWindow time.Duration
 	memberDirectory       *wsMemberDirectory
+	queueCards            wsQueueCards
 }
 
 const (
@@ -569,7 +570,7 @@ func (p *WSPlatform) replyStream(ctx context.Context, rc wsReplyContext, content
 			},
 		},
 	}
-	if rc.chatType != "group" || rc.state == nil {
+	if rc.state == nil {
 		return p.writeWithQuota(ctx, frame, quotaTarget{recipient: chatID})
 	}
 	rc.state.mu.Lock()
@@ -578,6 +579,9 @@ func (p *WSPlatform) replyStream(ctx context.Context, rc wsReplyContext, content
 		return p.Send(ctx, rc, content)
 	}
 	defer rc.state.mu.Unlock()
+	if rc.chatType != "group" {
+		return p.writeWithQuota(ctx, frame, quotaTarget{recipient: chatID})
+	}
 	return p.writeAndWaitCallbackAck(ctx, frame, rc)
 }
 
@@ -695,6 +699,10 @@ func (p *WSPlatform) ReplyCard(ctx context.Context, rctx any, card *core.Card) e
 		return fmt.Errorf("wecom-ws: build template card: %w", err)
 	}
 
+	return p.replyTemplateCard(ctx, rc, cardPayload)
+}
+
+func (p *WSPlatform) replyTemplateCard(ctx context.Context, rc wsReplyContext, cardPayload map[string]any) error {
 	frame := map[string]any{
 		"cmd":     "aibot_respond_msg",
 		"headers": map[string]string{"req_id": rc.reqID},
@@ -703,12 +711,15 @@ func (p *WSPlatform) ReplyCard(ctx context.Context, rctx any, card *core.Card) e
 			"template_card": cardPayload,
 		},
 	}
-	if err := p.writeWithQuota(ctx, frame, quotaTarget{recipient: rc.chatID}); err != nil {
-		slog.Error("wecom-ws: reply card failed", "user", rc.userID, "error", err)
-		return err
+	if rc.state == nil {
+		return p.writeWithQuota(ctx, frame, quotaTarget{recipient: rc.chatID})
 	}
-	slog.Debug("wecom-ws: card reply sent", "user", rc.userID)
-	return nil
+	rc.state.mu.Lock()
+	defer rc.state.mu.Unlock()
+	if rc.state.unusable {
+		return errors.New("wecom-ws: callback no longer available for card")
+	}
+	return p.writeAndWaitCallbackAck(ctx, frame, rc)
 }
 
 func (p *WSPlatform) handleEventCallback(frame wsFrame) {
@@ -723,8 +734,8 @@ func (p *WSPlatform) handleEventCallback(frame wsFrame) {
 		MsgType string `json:"msgtype"`
 		Event   struct {
 			EventType string `json:"eventtype"`
-			EventKey  string `json:"event_key"`
-			TaskID    string `json:"task_id"`
+			wsCardEvent
+			TemplateCard *wsCardEvent `json:"template_card_event"`
 		} `json:"event"`
 	}
 
@@ -734,9 +745,25 @@ func (p *WSPlatform) handleEventCallback(frame wsFrame) {
 	}
 
 	if body.Event.EventType == "template_card_event" {
-		slog.Info("wecom-ws: template_card_event received", "user", body.From.UserID, "event_key", body.Event.EventKey, "task_id", body.Event.TaskID)
-		if !core.AllowList(p.allowFrom, body.From.UserID) {
+		if body.From.UserID == "" || !core.AllowList(p.allowFrom, body.From.UserID) {
 			slog.Warn("wecom-ws: event rejected by allow_from", "user", body.From.UserID)
+			return
+		}
+		event := body.Event.wsCardEvent
+		if nested := body.Event.TemplateCard; nested != nil {
+			if (event.EventKey != "" && nested.EventKey != "" && event.EventKey != nested.EventKey) ||
+				(event.TaskID != "" && nested.TaskID != "" && event.TaskID != nested.TaskID) {
+				return
+			}
+			if nested.EventKey != "" {
+				event.EventKey = nested.EventKey
+			}
+			if nested.TaskID != "" {
+				event.TaskID = nested.TaskID
+			}
+		}
+		if strings.HasPrefix(event.EventKey, queueKeyPrefix) || strings.HasPrefix(event.TaskID, queueTaskPrefix) {
+			p.handleQueueCard(event, body.From.UserID, body.ChatID, body.MsgID)
 			return
 		}
 		chatID := body.ChatID
@@ -747,7 +774,7 @@ func (p *WSPlatform) handleEventCallback(frame wsFrame) {
 		chatName := chatID
 		rctx := wsReplyContext{reqID: frame.Headers.ReqID, userID: body.From.UserID, chatID: chatID}
 
-		responseText, isPerm := parseWeComPermissionResponse(body.Event.EventKey)
+		responseText, isPerm := parseWeComPermissionResponse(event.EventKey)
 		go p.handler(p, &core.Message{
 			SessionKey:           sessionKey,
 			Platform:             "wecom",

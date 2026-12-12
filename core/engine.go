@@ -3132,7 +3132,9 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			return
 		}
 	}
-	e.usage.record(msg, time.Now())
+	if msg.QueueChoiceID == "" {
+		e.usage.record(msg, time.Now())
+	}
 
 	// Arrival logging and the message.received hook run once per platform
 	// delivery, here, so engine-internal re-dispatches (voice after
@@ -3211,7 +3213,9 @@ func (e *Engine) processMessage(p Platform, msg *Message) {
 
 	// Resolve aliases on user text BEFORE merging ExtraContent, so reply
 	// quotes and platform context survive alias resolution (PR #420 fix).
-	content = e.resolveAlias(content)
+	if msg.QueueChoiceID == "" {
+		content = e.resolveAlias(content)
+	}
 	if msg.ExtraContent != "" {
 		if content == "" {
 			msg.Content = msg.ExtraContent
@@ -3266,6 +3270,10 @@ func (e *Engine) processMessage(p Platform, msg *Message) {
 			return
 		}
 		if workspace == "" {
+			if msg.QueueChoiceID != "" {
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueChoiceExpired))
+				return
+			}
 			// No workspace — handle init flow (unless it's a /workspace command)
 			if !strings.HasPrefix(content, "/workspace") && !strings.HasPrefix(content, "/ws ") {
 				if e.handleWorkspaceInitFlow(p, msg, channelName) {
@@ -3737,7 +3745,7 @@ func (e *Engine) queueBusySessionMessage(p Platform, msg *Message, interactiveKe
 	if queued.choice != nil {
 		requestText := strings.TrimSpace(strings.TrimPrefix(queued.content, msg.ExtraContent))
 		summary := requestSummary(requestText, queued.images, queued.files)
-		e.reply(p, msg.ReplyCtx, queueChoiceMessage(queued.choice.id, e.i18n.Tf(MsgQueueChoicePrompt, queueDepth, progressText(summary, 160))))
+		e.replyQueueChoice(p, msg.ReplyCtx, queued.choice.id, queueDepth, summary)
 	} else {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(notice))
 	}

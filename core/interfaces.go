@@ -77,6 +77,13 @@ type QuotedMessageChoices interface {
 	SupportsQuotedMessageChoices(replyCtx any) bool
 }
 
+// QueueChoiceCardSender opts into busy-session buttons. The adapter must
+// bind the click to the original conversation and set Message.QueueChoiceID.
+// Button values "1" and "2" have the same meaning as the quoted text fallback.
+type QueueChoiceCardSender interface {
+	ReplyQueueChoice(ctx context.Context, replyCtx any, choiceID string, card *Card) error
+}
+
 // RelayGroupVisibilityTarget is an optional interface for platforms that
 // want to customise the session key used when echoing relay request /
 // response messages into the group chat for visibility.  Platforms that
