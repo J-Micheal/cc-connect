@@ -54,6 +54,7 @@ type WSPlatform struct {
 	memberDirectory       *wsMemberDirectory
 	queueCards            wsQueueCards
 	liveProgress          bool
+	autoSendFiles         bool
 	progressBudget        wsProgressBudget
 }
 
@@ -75,8 +76,10 @@ type wsReplyContext struct {
 }
 
 type wsReplyState struct {
-	mu       sync.Mutex
-	unusable bool // a failed ACK wait makes later ACKs for this req_id ambiguous
+	fileMu      sync.Mutex
+	fileResults map[[32]byte]error
+	mu          sync.Mutex
+	unusable    bool // a failed ACK wait makes later ACKs for this req_id ambiguous
 }
 
 // --- WebSocket protocol frame types (matching official SDK) ---
@@ -174,8 +177,10 @@ func newWebSocket(opts map[string]any) (core.Platform, error) {
 	}
 
 	liveProgress, _ := opts["live_progress"].(bool)
+	autoSendFiles, _ := opts["auto_send_files"].(bool)
 	return &WSPlatform{
 		liveProgress:          liveProgress,
+		autoSendFiles:         autoSendFiles,
 		botID:                 botID,
 		secret:                secret,
 		allowFrom:             allowFrom,

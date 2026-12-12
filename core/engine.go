@@ -357,21 +357,22 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
-	name                  string
-	agent                 Agent
-	platforms             []Platform
-	sessions              *SessionManager
-	ctx                   context.Context
-	cancel                context.CancelFunc
-	i18n                  *I18n
-	speech                SpeechCfg
-	tts                   *TTSCfg
-	display               DisplayCfg
-	injectSender          bool
-	attachmentSendEnabled bool
-	startedAt             time.Time
-	usage                 usageTracker
-	progress              progressStore
+	name                   string
+	agent                  Agent
+	platforms              []Platform
+	sessions               *SessionManager
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	i18n                   *I18n
+	speech                 SpeechCfg
+	tts                    *TTSCfg
+	display                DisplayCfg
+	injectSender           bool
+	attachmentSendDisabled atomic.Bool
+	generatedFileLimit     atomic.Int64
+	startedAt              time.Time
+	usage                  usageTracker
+	progress               progressStore
 
 	providerSaveFunc        func(providerName string) error
 	providerAddSaveFunc     func(p ProviderConfig) error
@@ -832,7 +833,6 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 		ctx:                        ctx,
 		cancel:                     cancel,
 		i18n:                       NewI18n(lang),
-		attachmentSendEnabled:      true,
 		display:                    DisplayCfg{Mode: "full", ThinkingMessages: true, ThinkingMaxLen: defaultThinkingMaxLen, ToolMaxLen: defaultToolMaxLen, ToolMessages: true, CardMode: "legacy"},
 		commands:                   NewCommandRegistry(),
 		skills:                     NewSkillRegistry(),
@@ -1126,7 +1126,7 @@ func (e *Engine) SetInjectSender(v bool) {
 
 // SetAttachmentSendEnabled controls whether side-channel image/file delivery is allowed.
 func (e *Engine) SetAttachmentSendEnabled(v bool) {
-	e.attachmentSendEnabled = v
+	e.attachmentSendDisabled.Store(!v)
 }
 
 // SetObserveConfig enables terminal session observation.
@@ -4583,6 +4583,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	as := state.agentSession // capture under lock to avoid race with cleanup
 	state.mu.Unlock()
 
+	sender, files := e.fileTurn(p, as)
 	// Run Send concurrently with processInteractiveEvents. Some agents block inside
 	// Send until the prompt turn finishes (e.g. ACP session/prompt); they may emit
 	// EventPermissionRequest while blocked — the event loop must run in parallel.
@@ -4592,7 +4593,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			sendDone <- fmt.Errorf("agent session became nil")
 			return
 		}
-		err := as.Send(promptContent, msg.MessageID, msg.Images, msg.Files)
+		err := sender.Send(promptContent, msg.MessageID, msg.Images, msg.Files)
 		if err == nil && bootstrapHistory {
 			session.MarkHistoryBootstrapped(agent.Name())
 			sessions.Save()
@@ -4600,7 +4601,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		sendDone <- err
 	}()
 
-	e.runInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen, progress)
+	e.runInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen, progress, files)
 	if elapsed := time.Since(sendStart); elapsed >= slowAgentSend {
 		slog.Warn("slow agent send", "elapsed", elapsed, "session", msg.SessionKey, "content_len", len(msg.Content))
 	}
@@ -6118,10 +6119,15 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	p := state.platform
 	state.mu.Unlock()
 	progress := e.startTurnProgress(p, replyCtx, turnStart)
-	e.runInteractiveEvents(state, session, sessions, sessionKey, msgID, turnStart, stopTypingFn, sendDone, replyCtx, lockGen, progress)
+	e.runInteractiveEvents(state, session, sessions, sessionKey, msgID, turnStart, stopTypingFn, sendDone, replyCtx, lockGen, progress, nil)
 }
 
-func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64, progress *turnProgress) {
+func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64, progress *turnProgress, files GeneratedFileTurn) {
+	defer func() {
+		if files != nil {
+			files.Close()
+		}
+	}()
 	state.mu.Lock()
 	deliveryLabel := state.deliveryLabel
 	state.mu.Unlock()
@@ -7082,6 +7088,10 @@ func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session,
 			if standaloneSilentSegment && isSilentReply(fullResponse) {
 				fullResponse = strings.Join(textParts, "")
 			}
+			if files != nil {
+				fullResponse = e.deliverTurnFiles(files, state, p, replyCtx, fullResponse, event.ResultStatus)
+				files = nil
+			}
 			if fullResponse == "" {
 				state.mu.Lock()
 				cancelled := state.turnCancelled
@@ -7593,13 +7603,17 @@ func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session,
 				as := state.agentSession // capture under lock to avoid race with cleanup
 				state.mu.Unlock()
 
+				var sender turnSender = as
+				if !synthetic {
+					sender, files = e.fileTurn(queued.platform, as)
+				}
 				nextSend := make(chan error, 1)
 				go func() {
 					if as == nil {
 						nextSend <- fmt.Errorf("agent session became nil")
 						return
 					}
-					nextSend <- as.Send(queuedPrompt, queued.messageID, queued.images, queued.files)
+					nextSend <- sender.Send(queuedPrompt, queued.messageID, queued.images, queued.files)
 				}()
 				pendingSend = nextSend
 
@@ -7970,13 +7984,14 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 
 		session.AddHistory("user", queued.content)
 
+		sender, files := e.fileTurn(queued.platform, as)
 		sendDone := make(chan error, 1)
 		go func() {
 			if as == nil {
 				sendDone <- fmt.Errorf("agent session became nil")
 				return
 			}
-			sendDone <- as.Send(prompt, queued.messageID, queued.images, queued.files)
+			sendDone <- sender.Send(prompt, queued.messageID, queued.images, queued.files)
 		}()
 
 		var stopTyping func()
@@ -7988,7 +8003,9 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Lock()
 		state.deliveryLabel = ""
 		state.mu.Unlock()
-		e.processInteractiveEvents(state, session, sessions, sessionKey, queued.messageID, time.Now(), stopTyping, sendDone, queued.replyCtx, lockGen)
+		started := time.Now()
+		progress := e.startTurnProgress(queued.platform, queued.replyCtx, started)
+		e.runInteractiveEvents(state, session, sessions, sessionKey, queued.messageID, started, stopTyping, sendDone, queued.replyCtx, lockGen, progress, files)
 	}
 }
 
@@ -12987,7 +13004,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
 	}
-	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
+	if (len(images) > 0 || len(files) > 0) && e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13065,7 +13082,7 @@ func (e *Engine) SendToSessionInWorkDir(sessionKey, message string, images []Ima
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
 	}
-	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
+	if (len(images) > 0 || len(files) > 0) && e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13332,7 +13349,7 @@ func (e *Engine) SendAudiosToSession(sessionKey string, audios []FileAttachment)
 	if err != nil {
 		return err
 	}
-	if !e.attachmentSendEnabled {
+	if e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13376,7 +13393,7 @@ func (e *Engine) SendVideosToSession(sessionKey string, videos []FileAttachment)
 	if err != nil {
 		return err
 	}
-	if !e.attachmentSendEnabled {
+	if e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 

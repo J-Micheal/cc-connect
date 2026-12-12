@@ -192,6 +192,8 @@ func (i *I18n) SetLang(lang Language) {
 type MsgKey string
 
 const (
+	MsgOutputFileFailed    MsgKey = "output_file_failed"
+	MsgOutputFileSent      MsgKey = "output_file_sent"
 	MsgProgressHeading     MsgKey = "progress_heading"
 	MsgProgressStart       MsgKey = "progress_start"
 	MsgProgressAnalyze     MsgKey = "progress_analyze"
@@ -1101,6 +1103,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "Sin verificar: no se recopilaron pruebas en ejecución.",
 	},
 
+	MsgOutputFileSent: {
+		LangEnglish:            "The attachment was sent to this chat.",
+		LangChinese:            "附件已发送到本会话。",
+		LangTraditionalChinese: "附件已傳送到此對話。",
+		LangJapanese:           "このチャットに添付ファイルを送信しました。",
+		LangSpanish:            "Se ha enviado el archivo a este chat.",
+	},
+	MsgOutputFileFailed: {
+		LangEnglish:            "Delivery of one or more attachments could not be confirmed.",
+		LangChinese:            "有附件未能确认送达，请检查本会话中的文件。",
+		LangTraditionalChinese: "有附件未能確認送達，請檢查此對話中的檔案。",
+		LangJapanese:           "一部の添付ファイルの送信を確認できませんでした。",
+		LangSpanish:            "No se pudo confirmar la entrega de uno o más archivos.",
+	},
 	MsgProgressHeading: {
 		LangEnglish:            "Working · %s",
 		LangChinese:            "正在处理 · %s",

@@ -585,6 +585,10 @@ func (s *appServerSession) storeContextUsage(usage *core.ContextUsage) {
 }
 
 func (s *appServerSession) Send(prompt string, messageID string, images []core.ImageAttachment, files []core.FileAttachment) error {
+	return s.sendWithContext(prompt, messageID, images, files, "")
+}
+
+func (s *appServerSession) sendWithContext(prompt string, messageID string, images []core.ImageAttachment, files []core.FileAttachment, fileContext string) error {
 	if !s.alive.Load() {
 		return fmt.Errorf("session is closed")
 	}
@@ -611,10 +615,10 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 	}
 	prompt, hash := s.promptDelivery.prepare(threadID, prompt)
 	input := appServerUserInput(prompt, imagePaths)
-	return s.startTurn(threadID, input, turnRevision, hash)
+	return s.startTurn(threadID, input, turnRevision, hash, fileContext)
 }
 
-func (s *appServerSession) startTurn(threadID string, input []map[string]any, turnRevision uint64, hash string) error {
+func (s *appServerSession) startTurn(threadID string, input []map[string]any, turnRevision uint64, hash, fileContext string) error {
 	params := map[string]any{
 		"threadId": threadID,
 		"input":    input,
@@ -631,10 +635,15 @@ func (s *appServerSession) startTurn(threadID string, input []map[string]any, tu
 
 	// Codex keeps the supplied context across turns when this field is
 	// omitted. Keep it separate from user input, prompt hashes and steering.
-	if s.resumedWorkspaceContext != "" {
-		params["additionalContext"] = map[string]any{
-			"cc-connect-workspace": map[string]string{"kind": "application", "value": s.resumedWorkspaceContext},
+	if s.resumedWorkspaceContext != "" || fileContext != "" {
+		additional := make(map[string]any)
+		if s.resumedWorkspaceContext != "" {
+			additional["cc-connect-workspace"] = map[string]string{"kind": "application", "value": s.resumedWorkspaceContext}
 		}
+		if fileContext != "" {
+			additional["cc-connect-output"] = map[string]string{"kind": "application", "value": fileContext}
+		}
+		params["additionalContext"] = additional
 	}
 
 	var resp turnStartResponse
@@ -1404,7 +1413,11 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 				}
 				s.failTurn(fmt.Errorf("%s", errMsg))
 			} else {
-				s.completeTurn()
+				if strings.EqualFold(notif.Turn.Status, "completed") {
+					s.completeTurn()
+				} else {
+					s.completeTurnWithStatus(core.ResultStatusUnknown)
+				}
 			}
 		}
 
@@ -1828,6 +1841,10 @@ func rpcIDToInt64(v any) (int64, bool) {
 }
 
 func (s *appServerSession) completeTurn() {
+	s.completeTurnWithStatus(core.ResultStatusSuccess)
+}
+
+func (s *appServerSession) completeTurnWithStatus(status core.ResultStatus) {
 	s.stateMu.Lock()
 	if s.currentTurn == "" {
 		s.stateMu.Unlock()
@@ -1837,7 +1854,7 @@ func (s *appServerSession) completeTurn() {
 	s.turnRevision++
 	s.stateMu.Unlock()
 	s.flushPendingAsText()
-	s.emit(core.Event{Type: core.EventResult, SessionID: s.CurrentSessionID(), Done: true})
+	s.emit(core.Event{Type: core.EventResult, SessionID: s.CurrentSessionID(), Done: true, ResultStatus: status})
 }
 
 func (s *appServerSession) failTurn(err error) bool {

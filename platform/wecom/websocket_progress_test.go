@@ -97,3 +97,27 @@ func TestWSProgress_OneStreamPerCallback(t *testing.T) {
 		previous = body.Stream.Content
 	}
 }
+
+func TestWSGeneratedFile_DeduplicatesOnlyWithinCallback(t *testing.T) {
+	f := newWSQuotaFixture(t, quotaOptions(10, 100))
+	p := f.p
+	if p.AutoSendFiles() {
+		t.Fatal("must opt in")
+	}
+	p.autoSendFiles = true
+	rc := wsReplyContext{chatID: "g", reqID: "a", state: &wsReplyState{}}
+	file := core.FileAttachment{FileName: "周报.xlsx", Data: []byte("report")}
+	if err := p.SendFile(t.Context(), rc, file); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SendGeneratedFile(t.Context(), rc, file); err != nil {
+		t.Fatal(err)
+	}
+	rc.reqID, rc.state = "b", &wsReplyState{}
+	if err := p.SendGeneratedFile(t.Context(), rc, file); err != nil {
+		t.Fatal(err)
+	}
+	if f.count("aibot_upload_media_init") != 2 || f.count("aibot_send_msg") != 2 {
+		t.Fatal("lost or duplicated attachment")
+	}
+}

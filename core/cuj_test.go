@@ -3821,3 +3821,71 @@ func TestCUJ_I8_ProgressKeepsQueuedRepliesSeparate(t *testing.T) {
 		t.Fatal("extra final reply")
 	}
 }
+
+type cujOutputPlatform struct{ cujProgressPlatform }
+
+func (*cujOutputPlatform) AutoSendFiles() bool { return true }
+func (p *cujOutputPlatform) SendGeneratedFile(_ context.Context, rc any, f FileAttachment) error {
+	return p.Send(context.Background(), rc, rc.(string)+":"+f.FileName)
+}
+
+type cujOutputSession struct{ asyncInputSession }
+type cujOutputTurn struct {
+	*cujOutputSession
+	name string
+}
+
+func (s *cujOutputSession) NewFileTurn() (GeneratedFileTurn, error) {
+	return &cujOutputTurn{cujOutputSession: s}, nil
+}
+func (f *cujOutputTurn) Send(text, id string, images []ImageAttachment, files []FileAttachment) error {
+	f.name = id + ".xlsx"
+	return f.asyncInputSession.Send(text, id, images, files)
+}
+func (f *cujOutputTurn) Close() {}
+func (f *cujOutputTurn) Finish(text string, _ int64, send func(FileAttachment) error) (string, bool, error) {
+	err := send(FileAttachment{FileName: f.name, Data: []byte("report")})
+	return strings.TrimSuffix(text, " [file]"), err == nil, err
+}
+
+func TestCUJ_I9_QueuedOutputsReturnToOrigin(t *testing.T) {
+	p := &cujOutputPlatform{cujProgressPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}, results: make(chan cujProgressReply, 4)}}
+	s := &cujOutputSession{asyncInputSession{events: make(chan Event, 8)}}
+	e := NewEngine("outputs", &controllableAgent{nextSession: s}, []Platform{p}, t.TempDir()+"/sessions.json", LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	e.SetDisplayConfig(DisplayCfg{FinalOnly: true})
+	e.SetReplyFooterEnabled(false)
+	e.SetShowContextIndicator(false)
+	e.SetShowWorkdirIndicator(false)
+	send := func(id string) {
+		e.ReceiveMessage(p, &Message{SessionKey: "test:one", Platform: p.Name(), UserID: "one", Content: "report " + id, MessageID: id, ReplyCtx: id})
+	}
+	send("a")
+	for i, id := range []string{"a", "b", "c"} {
+		waitAsyncInput(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.sent) == i+1 })
+		if i == 0 {
+			send("b")
+			send("c")
+		}
+		if i == 2 {
+			e.SetAttachmentSendEnabled(false)
+		}
+		s.events <- Event{Type: EventResult, Done: true, ResultStatus: ResultStatusSuccess, Content: "done [file]"}
+		select {
+		case r := <-p.results:
+			want := "done"
+			if i == 2 {
+				want += "\n\n" + e.i18n.T(MsgOutputFileFailed)
+			}
+			if r.owner != id || r.final != want {
+				t.Fatalf("wrong final for %s: %q", id, r.final)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("no reply")
+		}
+	}
+	visible := strings.Join(p.getSent(), " ")
+	if strings.Count(visible, ".xlsx") != 2 || !strings.Contains(visible, "a:a.xlsx") || !strings.Contains(visible, "b:b.xlsx") {
+		t.Fatalf("misrouted files %q", visible)
+	}
+}

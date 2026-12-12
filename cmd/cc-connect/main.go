@@ -447,6 +447,7 @@ func main() {
 			"show_workdir_indicator", showWorkdir,
 			"status_footer_platforms", statusFooterPlatforms)
 		engine.SetAttachmentSendEnabled(cfg.AttachmentSend != "off")
+		engine.SetGeneratedFileLimit(resolveMaxAttachmentSize(cfg))
 		engine.SetFilterExternalSessions(proj.FilterExternalSessions != nil && *proj.FilterExternalSessions)
 		engine.SetBaseWorkDir(workDir)
 		engine.SetProjectStateStore(projectState)
@@ -1961,6 +1962,7 @@ func reloadConfig(configPath, projName string, engine *core.Engine) (*core.Confi
 
 	// Reload attachment send-back switch
 	engine.SetAttachmentSendEnabled(cfg.AttachmentSend != "off")
+	engine.SetGeneratedFileLimit(resolveMaxAttachmentSize(cfg))
 
 	applyDedupConfig(cfg, engine)
 	// Reload filter_external_sessions
