@@ -223,9 +223,12 @@ cc-connect checks the configured runtime path first, then
 installed for the host OS and architecture. cc-connect validates its manifest
 and required files and directories. It uses the installed files as-is.
 
-After enabling the option, use `/new` for threads that do not already have the
-tool registered. The tool returns absolute runtime paths to the Codex session.
-Enable it only for trusted projects and users.
+New threads register `load_workspace_dependencies`. On resume, cc-connect
+provides verified Python, Node.js and package paths in the first turn's
+`additionalContext` for clients that support it. This lets older threads work
+with documents while keeping their conversation history. If validation fails,
+chat continues without the extra context. These paths are visible to the
+model, so enable this option only for trusted projects and users.
 
 ### Cursor Agent Modes
 

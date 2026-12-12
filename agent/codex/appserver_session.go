@@ -202,8 +202,9 @@ type appServerSession struct {
 	// <= 0 means defaultRequestUserInputTimeout.
 	requestUserInputTimeout time.Duration
 
-	workspaceDependencies workspaceDependenciesConfig
-	workspaceLookupBusy   atomic.Bool
+	workspaceDependencies   workspaceDependenciesConfig
+	workspaceLookupBusy     atomic.Bool
+	resumedWorkspaceContext string // set during resume, consumed under sendMu on turn/start ACK
 
 	events       chan core.Event
 	eventsMu     sync.RWMutex // publishers share the lock; Close owns channel closure
@@ -451,6 +452,9 @@ func (s *appServerSession) ensureThread(resumeID string) error {
 		}
 		s.applyThreadRuntimeState(resp.Cwd, resp.Model, resp.ReasoningEffort)
 		s.threadID.Store(resp.Thread.ID)
+		if s.workspaceDependenciesEnabled() {
+			s.resumedWorkspaceContext = s.loadResumedWorkspaceContext()
+		}
 		slog.Info("codex app-server thread resumed", "thread_id", resp.Thread.ID)
 		return nil
 	}
@@ -625,6 +629,14 @@ func (s *appServerSession) startTurn(threadID string, input []map[string]any, tu
 		params["approvalPolicy"] = approval
 	}
 
+	// Codex keeps the supplied context across turns when this field is
+	// omitted. Keep it separate from user input, prompt hashes and steering.
+	if s.resumedWorkspaceContext != "" {
+		params["additionalContext"] = map[string]any{
+			"cc-connect-workspace": map[string]string{"kind": "application", "value": s.resumedWorkspaceContext},
+		}
+	}
+
 	var resp turnStartResponse
 	if err := s.request("turn/start", params, &resp); err != nil {
 		return fmt.Errorf("codex app-server turn/start: %w", err)
@@ -633,6 +645,7 @@ func (s *appServerSession) startTurn(threadID string, input []map[string]any, tu
 		return fmt.Errorf("codex app-server turn/start returned empty turn id")
 	}
 
+	s.resumedWorkspaceContext = ""
 	s.promptDelivery.accepted(threadID, hash)
 
 	s.stateMu.Lock()
