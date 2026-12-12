@@ -12,10 +12,11 @@ import (
 )
 
 const (
-	wsProgressDelay    = 3 * time.Second
-	wsProgressInterval = 7 * time.Second
-	wsProgressLifetime = 9*time.Minute + 30*time.Second
-	wsStreamMaxBytes   = 20480
+	wsProgressDelay     = 3 * time.Second
+	wsProgressInterval  = 7 * time.Second
+	wsProgressHeartbeat = 15 * time.Second
+	wsProgressLifetime  = 9*time.Minute + 30*time.Second
+	wsStreamMaxBytes    = 20480
 )
 
 // Drop low-priority edits under load. All members share the chat budget.
@@ -68,7 +69,7 @@ func (p *WSPlatform) StartProgressReply(ctx context.Context, replyCtx any, start
 	tr := core.NewI18n(lang)
 	r := &wsProgressReply{p: p, ctx: ctx, rc: rc, started: started, tr: tr, streamID: rand.Text(),
 		summary: tr.T(core.MsgProgressStart), stop: make(chan struct{}), done: make(chan struct{})}
-	go r.run(wsProgressDelay, wsProgressInterval, wsProgressLifetime)
+	go r.run(wsProgressDelay, wsProgressInterval, wsProgressHeartbeat, wsProgressLifetime)
 	return r
 }
 
@@ -79,12 +80,13 @@ func (r *wsProgressReply) Update(summary string) {
 	r.mu.Unlock()
 }
 
-func (r *wsProgressReply) run(delay, interval, lifetime time.Duration) {
+func (r *wsProgressReply) run(delay, interval, heartbeat, lifetime time.Duration) {
 	defer close(r.done)
 	timer := time.NewTimer(time.Until(r.started.Add(delay)))
 	defer timer.Stop()
 	var expiry <-chan time.Time
 	var last string
+	var lastSent time.Time
 	for {
 		select {
 		case <-r.ctx.Done():
@@ -104,12 +106,20 @@ func (r *wsProgressReply) run(delay, interval, lifetime time.Duration) {
 			return
 		default:
 		}
-		timer.Reset(interval)
 		r.mu.Lock()
 		summary := r.summary
 		r.mu.Unlock()
 		now := time.Now()
-		if summary == last || !r.p.progressBudget.take(r.rc.chatID, now) {
+		// Wake at the heartbeat deadline even when it falls between status
+		// checks. Each successful edit restarts both intervals.
+		if summary == last && !lastSent.IsZero() {
+			if remaining := heartbeat - now.Sub(lastSent); remaining > 0 {
+				timer.Reset(min(interval, remaining))
+				continue
+			}
+		}
+		timer.Reset(interval)
+		if !r.p.progressBudget.take(r.rc.chatID, now) {
 			continue
 		}
 		body := "⏳ **" + r.tr.Tf(core.MsgProgressHeading, now.Sub(r.started).Truncate(time.Second)) + "**\n" + summary
@@ -121,7 +131,7 @@ func (r *wsProgressReply) run(delay, interval, lifetime time.Duration) {
 			expiry = time.After(time.Until(now.Add(lifetime)))
 			r.open = true
 		}
-		last = summary
+		last, lastSent = summary, now
 	}
 }
 
