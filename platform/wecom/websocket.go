@@ -763,7 +763,7 @@ func (p *WSPlatform) handleEventCallback(frame wsFrame) {
 			}
 		}
 		if strings.HasPrefix(event.EventKey, queueKeyPrefix) || strings.HasPrefix(event.TaskID, queueTaskPrefix) {
-			p.handleQueueCard(event, body.From.UserID, body.ChatID, body.MsgID)
+			p.handleQueueCard(event, body.From.UserID, body.ChatID, body.MsgID, frame.Headers.ReqID)
 			return
 		}
 		chatID := body.ChatID

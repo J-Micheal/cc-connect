@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestParseQueueChoiceReply_DynamicDisplayMentions(t *testing.T) {
@@ -127,5 +129,36 @@ func TestQueueChoice_StartupTransferPreservesUnsentSteering(t *testing.T) {
 				t.Fatalf("startup steering = %v, %v", outcome, err)
 			}
 		})
+	}
+}
+
+func TestQueueCard_SlowSteerAndUpdateFallback(t *testing.T) {
+	p := &queueChoicePlatform{}
+	p.n = "quoted"
+	e := NewEngine("queue-card", &stubAgent{}, []Platform{p}, t.TempDir()+"/sessions.json", LangChinese)
+	t.Cleanup(func() { _ = e.Stop() })
+	updates := make(chan string, 2)
+	msg := &Message{QueueChoiceID: "ABCDEFGHIJ", QueueCard: &QueueCardUpdate{
+		Deadline: time.Now().Add(time.Second),
+		Replace:  func(_ context.Context, title string) error { updates <- title; return nil },
+	}}
+	finish := e.queueSteerFeedback(p, msg, msg.QueueChoiceID, true)
+	select {
+	case got := <-updates:
+		if got != e.i18n.T(MsgQueueCardSelected) {
+			t.Fatalf("premature result: %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missed event window")
+	}
+	finish(MsgQueueChoiceSteered)
+	if len(updates) != 0 || len(p.getSent()) != 0 {
+		t.Fatal("slow success must not confirm a second time")
+	}
+	msg.QueueCard.Deadline = time.Now().Add(5 * time.Second)
+	msg.QueueCard.Replace = func(context.Context, string) error { return fmt.Errorf("update rejected") }
+	e.queueSteerFeedback(p, msg, msg.QueueChoiceID, true)(MsgQueueChoiceSteered)
+	if got := p.getSent(); len(got) != 1 || got[0] != e.i18n.T(MsgQueueChoiceSteered) {
+		t.Fatalf("want one final fallback, got %v", got)
 	}
 }

@@ -444,7 +444,7 @@ type Message struct {
 	Audio        *AudioAttachment    // voice message (if any)
 	Location     *LocationAttachment // geographical location (if any)
 	ExtraContent string              // platform-enriched content (e.g. location text, reply quote) prepended for the agent
-	OnAccepted   func()              // called once when the engine accepts this message for an agent turn
+	OnAccepted   func()              // called once when the engine accepts a turn or handles a queue button
 	ChannelKey   string              // platform-provided channel identifier for workspace binding (optional)
 	// LegacyChannelKey is the platform-provided channel identifier used by an
 	// older workspace-binding scope. When both keys are set, multi-workspace
@@ -474,7 +474,8 @@ type Message struct {
 	// QuotedContent is the explicit quote text, separate from model-facing metadata.
 	QuotedContent string
 	// QueueChoiceID identifies a platform button click, never ordinary user text.
-	QueueChoiceID string `json:"-"`
+	QueueChoiceID string           `json:"-"`
+	QueueCard     *QueueCardUpdate `json:"-"`
 	// CardAnswerRendered is set by platforms whose card/button callback both
 	// forwards the answer and replaces the original card with the rendered
 	// result in the callback response (e.g. Feishu askq: option clicks and

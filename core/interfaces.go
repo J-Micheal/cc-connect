@@ -84,6 +84,13 @@ type QueueChoiceCardSender interface {
 	ReplyQueueChoice(ctx context.Context, replyCtx any, choiceID string, card *Card) error
 }
 
+// QueueCardUpdate belongs to a single authenticated click. A platform may
+// only allow one replacement within a short window after receiving the event.
+type QueueCardUpdate struct {
+	Deadline time.Time
+	Replace  func(ctx context.Context, title string) error
+}
+
 // RelayGroupVisibilityTarget is an optional interface for platforms that
 // want to customise the session key used when echoing relay request /
 // response messages into the group chat for visibility.  Platforms that

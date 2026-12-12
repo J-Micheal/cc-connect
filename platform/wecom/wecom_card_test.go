@@ -239,9 +239,19 @@ func TestWSQueueCard_BindsClickToSenderAndChat(t *testing.T) {
 	p := f.p
 	p.allowFrom = "*"
 	messages := make(chan *core.Message, 8)
-	p.handler = func(_ core.Platform, msg *core.Message) { messages <- msg }
+	p.handler = func(_ core.Platform, msg *core.Message) {
+		if msg.OnAccepted != nil {
+			msg.OnAccepted()
+		}
+		if msg.QueueCard != nil {
+			if err := msg.QueueCard.Replace(t.Context(), "Added"); err != nil {
+				t.Error(err)
+			}
+		}
+		messages <- msg
+	}
 	rc := wsReplyContext{reqID: "callback", chatID: "team", userID: "alice", chatType: "group", state: &wsReplyState{}}
-	card := core.NewCard().Title("Busy", "blue").Buttons(core.DefaultBtn("Keep", "1"), core.PrimaryBtn("Supplement", "2")).Build()
+	card := core.NewCard().Title("Busy", "blue").Markdown("my request").Note("Choose").Buttons(core.DefaultBtn("Keep", "1"), core.PrimaryBtn("Supplement", "2")).Build()
 	if err := p.ReplyQueueChoice(context.Background(), rc, "ABCDEFGHIJ", card); err != nil {
 		t.Fatal(err)
 	}
@@ -269,31 +279,41 @@ func TestWSQueueCard_BindsClickToSenderAndChat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		p.handleFrame(wsFrame{Cmd: "aibot_event_callback", Body: raw})
+		p.handleFrame(wsFrame{Cmd: "aibot_event_callback", Headers: wsFrameHeaders{ReqID: "event-" + msgID}, Body: raw})
 	}
 	task, keep, steer := body.Card.Task, body.Card.Buttons[0].Key, body.Card.Buttons[1].Key
 	click("wrong-user", "bob", "team", task, steer, false)
 	click("wrong-chat", "alice", "other", task, steer, false)
 	click("wrong-task", "alice", "team", task+"x", steer, false)
 	click("invalid", "alice", "team", task, "perm:allow", false)
-	click("first", "alice", "team", task, keep, false)
-	click("first", "alice", "team", task, keep, false)
-	click("second", "alice", "", task, steer, true)
-	want := map[string]string{"queue-event:first": "1", "queue-event:second": "2"}
-	for len(want) > 0 {
-		select {
-		case msg := <-messages:
-			if msg.SessionKey != "wecom:team:alice" || msg.UserID != "alice" || msg.QueueChoiceID != "ABCDEFGHIJ" || msg.Content != want[msg.MessageID] || msg.IsPermissionResponse || msg.ReplyCtx != rc {
-				t.Fatalf("unexpected click: %+v", msg)
-			}
-			delete(want, msg.MessageID)
-		case <-time.After(time.Second):
-			t.Fatalf("missing clicks: %v", want)
-		}
-	}
+	click("first", "alice", "", task, steer, true)
+	click("first", "alice", "", task, steer, true)
+	click("second", "alice", "team", task, keep, false)
 	select {
 	case msg := <-messages:
-		t.Fatalf("invalid or repeated click delivered: %+v", msg)
-	case <-time.After(30 * time.Millisecond):
+		if msg.SessionKey != "wecom:team:alice" || msg.UserID != "alice" || msg.QueueChoiceID != "ABCDEFGHIJ" || msg.Content != "2" || msg.IsPermissionResponse || msg.ReplyCtx != rc || msg.MessageID != "queue-event:first" {
+			t.Fatalf("unexpected click: %+v", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing click")
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.frames) != 2 {
+		t.Fatalf("want exactly a prompt and an update, got %d frames", len(f.frames))
+	}
+	update := f.frames[1]
+	var result struct {
+		ResponseType string         `json:"response_type"`
+		Card         map[string]any `json:"template_card"`
+	}
+	if err := json.Unmarshal(update.Body, &result); err != nil {
+		t.Fatal(err)
+	}
+	if update.Cmd != "aibot_respond_update_msg" || update.Headers.ReqID != "event-first" ||
+		result.ResponseType != "update_template_card" || result.Card["task_id"] != task ||
+		result.Card["card_type"] != "text_notice" || result.Card["button_list"] != nil ||
+		result.Card["sub_title_text"] != "my request" || !strings.Contains(string(update.Body), "Added") {
+		t.Fatalf("incorrect in-place update: %s, %s", update.Headers.ReqID, update.Body)
 	}
 }

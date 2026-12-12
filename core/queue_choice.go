@@ -179,7 +179,70 @@ func (e *Engine) replyQueueChoice(p Platform, replyCtx any, id string, depth int
 	e.reply(p, replyCtx, queueChoiceMessage(id, e.i18n.Tf(MsgQueueChoicePrompt, depth, progressText(summary, 160))))
 }
 
+// Successful button clicks replace the original prompt. A delivery that
+// needs a quoted confirmation still gets a separately actionable message.
 func (e *Engine) replyQueueResult(p Platform, msg *Message, id string, k MsgKey) {
+	if msg.QueueCard != nil && e.replaceQueueCard(p, msg.QueueCard, k) && k != MsgQueueChoiceUnknown {
+		return
+	}
+	e.sendQueueResultText(p, msg, id, k)
+}
+
+func (e *Engine) replaceQueueCard(p Platform, update *QueueCardUpdate, k MsgKey) bool {
+	title, ok := queueCardTitles[k]
+	if !ok || update.Replace == nil {
+		return false
+	}
+	ctx, cancel := context.WithDeadline(e.ctx, update.Deadline)
+	defer cancel()
+	if e.outgoingRL != nil && e.outgoingRL.Wait(ctx, p.Name()) != nil {
+		return false
+	}
+	if err := update.Replace(ctx, e.i18n.T(title)); err != nil {
+		slog.Warn("queue card update failed", "platform", p.Name(), "error", err)
+		return false
+	}
+	return true
+}
+
+var queueCardTitles = map[MsgKey]MsgKey{
+	MsgQueueChoiceKeep:     MsgQueueCardKept,
+	MsgQueueChoiceSending:  MsgQueueCardSelected,
+	MsgQueueChoiceSteered:  MsgQueueCardSteered,
+	MsgQueueChoiceStarted:  MsgQueueCardStarted,
+	MsgQueueChoiceExpired:  MsgQueueCardExpired,
+	MsgQueueChoiceEnded:    MsgQueueCardEnded,
+	MsgQueueChoiceRejected: MsgQueueCardRejected,
+	MsgQueueChoiceUnknown:  MsgQueueCardUnknown,
+}
+
+// Fast turns get their actual result on the card. If the agent needs more
+// time, acknowledge only the user's selection before the edit window closes.
+// The timer and the final result must never write twice using the same event.
+func (e *Engine) queueSteerFeedback(p Platform, msg *Message, id string, starting bool) func(MsgKey) {
+	reply := func(k MsgKey) { e.replyQueueResult(p, msg, id, k) }
+	if msg.QueueCard == nil {
+		if starting && msg.QueueChoiceID == "" {
+			reply(MsgQueueChoiceSending)
+		}
+		return reply
+	}
+	updated := make(chan bool, 1)
+	timer := time.AfterFunc(time.Until(msg.QueueCard.Deadline)-1500*time.Millisecond, func() {
+		updated <- e.replaceQueueCard(p, msg.QueueCard, MsgQueueChoiceSending)
+	})
+	return func(k MsgKey) {
+		if timer.Stop() {
+			reply(k)
+			return
+		}
+		if ok := <-updated; !ok || k != MsgQueueChoiceSteered {
+			e.sendQueueResultText(p, msg, id, k)
+		}
+	}
+}
+
+func (e *Engine) sendQueueResultText(p Platform, msg *Message, id string, k MsgKey) {
 	text := e.i18n.T(k)
 	// An uncertain delivery requires a separate, explicit quoted confirmation.
 	if msg.QueueChoiceID == "" || k == MsgQueueChoiceUnknown {
@@ -198,6 +261,8 @@ func (e *Engine) handleQueueChoice(p Platform, msg *Message, content, key string
 	id := msg.QueueChoiceID
 	if id == "" {
 		id = quotedQueueChoiceID(msg.QuotedContent)
+	} else {
+		runMessageAccepted(msg)
 	}
 	if id == "" {
 		return false
@@ -331,9 +396,7 @@ func (e *Engine) steerQueuedChoice(p Platform, msg *Message, state *interactiveS
 	session := state.busySession
 	starting := c.targetTurnID == ""
 	state.mu.Unlock()
-	if starting {
-		reply(MsgQueueChoiceSending)
-	}
+	reply = e.queueSteerFeedback(p, msg, c.id, starting)
 	prompt := e.buildSenderPrompt(q.content, q.userID, q.userName, q.msgPlatform, q.msgSessionKey, q.channelKey)
 	outcome := TurnSteerRejected
 	var err error

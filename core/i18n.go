@@ -586,6 +586,14 @@ const (
 	MsgQueueCardHint       MsgKey = "queue_card_hint"
 	MsgQueueCardKeep       MsgKey = "queue_card_keep"
 	MsgQueueCardSteer      MsgKey = "queue_card_steer"
+	MsgQueueCardKept       MsgKey = "queue_card_kept"
+	MsgQueueCardSelected   MsgKey = "queue_card_selected"
+	MsgQueueCardSteered    MsgKey = "queue_card_steered"
+	MsgQueueCardStarted    MsgKey = "queue_card_started"
+	MsgQueueCardExpired    MsgKey = "queue_card_expired"
+	MsgQueueCardEnded      MsgKey = "queue_card_ended"
+	MsgQueueCardRejected   MsgKey = "queue_card_rejected"
+	MsgQueueCardUnknown    MsgKey = "queue_card_unknown"
 	MsgQueueChoicePrompt   MsgKey = "queue_choice_prompt"
 	MsgQueueChoiceKeep     MsgKey = "queue_choice_keep"
 	MsgQueueChoiceSending  MsgKey = "queue_choice_sending"
@@ -800,6 +808,62 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "補充引導",
 		LangJapanese:           "補足する",
 		LangSpanish:            "Complementar",
+	},
+	MsgQueueCardKept: {
+		LangEnglish:            "Kept in queue",
+		LangChinese:            "已选择保持排队",
+		LangTraditionalChinese: "已選擇保持排隊",
+		LangJapanese:           "待機を継続します",
+		LangSpanish:            "Sigue en cola",
+	},
+	MsgQueueCardSelected: {
+		LangEnglish:            "Supplement selected",
+		LangChinese:            "已选择补充引导",
+		LangTraditionalChinese: "已選擇補充引導",
+		LangJapanese:           "補足を選択しました",
+		LangSpanish:            "Complemento seleccionado",
+	},
+	MsgQueueCardSteered: {
+		LangEnglish:            "Added to the running task",
+		LangChinese:            "已补充到原任务",
+		LangTraditionalChinese: "已補充至原任務",
+		LangJapanese:           "元のタスクに追加しました",
+		LangSpanish:            "Añadido a la tarea en curso",
+	},
+	MsgQueueCardStarted: {
+		LangEnglish:            "Already started or finished",
+		LangChinese:            "已开始处理或已完成",
+		LangTraditionalChinese: "已開始處理或已完成",
+		LangJapanese:           "処理中または完了済みです",
+		LangSpanish:            "En curso o finalizada",
+	},
+	MsgQueueCardExpired: {
+		LangEnglish:            "Choice expired",
+		LangChinese:            "选择已失效",
+		LangTraditionalChinese: "選擇已失效",
+		LangJapanese:           "選択の有効期限が切れました",
+		LangSpanish:            "La opción ha caducado",
+	},
+	MsgQueueCardEnded: {
+		LangEnglish:            "Task ended · still queued",
+		LangChinese:            "原任务已结束，继续排队",
+		LangTraditionalChinese: "原任務已結束，繼續排隊",
+		LangJapanese:           "元のタスクは終了・待機を継続",
+		LangSpanish:            "Tarea terminada · sigue en cola",
+	},
+	MsgQueueCardRejected: {
+		LangEnglish:            "Not accepted · still queued",
+		LangChinese:            "补充未被接收，继续排队",
+		LangTraditionalChinese: "補充未被接收，繼續排隊",
+		LangJapanese:           "補足は未受理・待機を継続",
+		LangSpanish:            "No se aceptó · sigue en cola",
+	},
+	MsgQueueCardUnknown: {
+		LangEnglish:            "Please check delivery",
+		LangChinese:            "请确认补充是否送达",
+		LangTraditionalChinese: "請確認補充是否送達",
+		LangJapanese:           "補足の送信状況をご確認ください",
+		LangSpanish:            "Comprueba la entrega",
 	},
 	MsgQueueChoicePrompt: {
 		LangEnglish:            "A task is running. This message is queued at position %d.\nMessage: %s\n\n1. Keep queued: run it after earlier requests; this is also the default without a reply.\n2. Supplement the current task: remove this request from the queue and deliver its text to the original task.\n\nQuote this prompt and reply 1 or 2. Mention the bot in group chats.",

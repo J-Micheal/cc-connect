@@ -533,14 +533,20 @@ func TestCUJ_A11_QueueButtonsAndTextFallback(t *testing.T) {
 	if got := p.card.RenderText(); !strings.Contains(got, "add details") || !strings.Contains(got, "[保持排队]  [补充引导]") || strings.Contains(got, "回复 1") {
 		t.Fatalf("unexpected card %q", got)
 	}
-	send("1", p.id)
-	send("2", p.id)
-	send("2", p.id)
+	var titles []string
+	click := &QueueCardUpdate{Deadline: time.Now().Add(5 * time.Second), Replace: func(_ context.Context, title string) error {
+		titles = append(titles, title)
+		return nil
+	}}
+	e.ReceiveMessage(p, &Message{SessionKey: "quoted:chat:alice", Platform: p.Name(), UserID: "alice", Content: "2", QueueChoiceID: p.id, QueueCard: click, ReplyCtx: "group"})
+	if len(titles) != 1 || titles[0] != e.i18n.T(MsgQueueCardSteered) {
+		t.Fatalf("expected a single in-place result, got %v", titles)
+	}
 	send("next", "") // the second card fails, so a quoted text option must appear
 	text := strings.Join(p.getSent(), "\n")
-	for _, want := range []string{e.i18n.T(MsgQueueChoiceKeep), e.i18n.T(MsgQueueChoiceSteered), "回复 1 或 2"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("missing %q in %q", want, text)
+	for _, extra := range []string{e.i18n.T(MsgQueueChoiceSending), e.i18n.T(MsgQueueChoiceSteered)} {
+		if strings.Contains(text, extra) {
+			t.Fatalf("card click also sent a separate confirmation: %q", text)
 		}
 	}
 	if strings.Count(text, "回复 1 或 2") != 1 {
