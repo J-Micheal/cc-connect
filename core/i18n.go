@@ -200,7 +200,8 @@ const (
 	MsgProgressWait        MsgKey = "progress_wait"
 	MsgProgressEnded       MsgKey = "progress_ended"
 	MsgProgressLater       MsgKey = "progress_later"
-	MsgProgressLong        MsgKey = "progress_long"
+	MsgProgressDone        MsgKey = "progress_done"
+	MsgProgressFailed      MsgKey = "progress_failed"
 	MsgProgressLogs        MsgKey = "progress_logs"
 	MsgProgressLogsDone    MsgKey = "progress_logs_done"
 	MsgProgressCode        MsgKey = "progress_code"
@@ -1159,12 +1160,19 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "引き続き処理中です。結果は別のメッセージでお送りします。",
 		LangSpanish:            "Sigo trabajando. Enviaré el resultado aparte.",
 	},
-	MsgProgressLong: {
-		LangEnglish:            "The full answer follows in separate messages.",
-		LangChinese:            "回复较长，完整内容见后续消息。",
-		LangTraditionalChinese: "回覆較長，完整內容見後續訊息。",
-		LangJapanese:           "長い回答を分けて送信します。",
-		LangSpanish:            "Enviaré la respuesta completa en varios mensajes.",
+	MsgProgressDone: {
+		LangEnglish:            "✅ **Completed · %s elapsed**",
+		LangChinese:            "✅ **已完成 · 耗时 %s**",
+		LangTraditionalChinese: "✅ **已完成 · 耗時 %s**",
+		LangJapanese:           "✅ **完了 · 所要時間 %s**",
+		LangSpanish:            "✅ **Completado en %s**",
+	},
+	MsgProgressFailed: {
+		LangEnglish:            "⚠️ **Task failed**",
+		LangChinese:            "⚠️ **处理失败**",
+		LangTraditionalChinese: "⚠️ **處理失敗**",
+		LangJapanese:           "⚠️ **処理に失敗しました**",
+		LangSpanish:            "⚠️ **Error al procesar la tarea**",
 	},
 	MsgProgressLogs: {
 		LangEnglish:            "I’m checking the logs.",

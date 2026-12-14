@@ -4475,7 +4475,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, sessionOwnerKey)
 	if state == nil {
-		if !progress.finish(e.i18n.T(MsgMessageDiscardedBySessionReset)) {
+		if !progress.finish(e.i18n.T(MsgMessageDiscardedBySessionReset), "") {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageDiscardedBySessionReset))
 		}
 		return // /new or /cancel retired this turn before its process could start.
@@ -4512,7 +4512,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 
 	if state.agentSession == nil {
 		e.progress.observe(session, lockGen, Event{Type: EventError, Content: e.i18n.T(MsgFailedToStartAgentSession)}, time.Now())
-		if !progress.finish(e.i18n.T(MsgFailedToStartAgentSession)) {
+		if !progress.finish(e.i18n.T(MsgProgressFailed), e.i18n.T(MsgFailedToStartAgentSession)) {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
 		}
 		e.notifyDroppedQueuedMessages(state, fmt.Errorf("failed to start agent session"))
@@ -6211,9 +6211,9 @@ func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session,
 	cp := newCompactProgressWriter(e.ctx, state.platform, state.replyCtx, e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
 	state.mu.Unlock()
 
-	defer func() { progress.finish(e.i18n.T(MsgExecutionStopped)) }()
+	defer func() { progress.finish(e.i18n.T(MsgExecutionStopped), "") }()
 	sendTerminal := func(p Platform, text string) {
-		if !progress.finish(text) {
+		if !progress.finish(e.i18n.T(MsgProgressFailed), text) {
 			e.send(p, replyCtx, text)
 		}
 	}
@@ -7317,19 +7317,23 @@ func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session,
 
 			replyStart := time.Now()
 
-			// Hand the complete, rendered answer to the original progress
-			// reply before the ordinary chunking path. Never display NO_REPLY.
+			// Finalize progress before sending a distinct, rendered answer.
+			// Silent and already delivered turns only close the status.
 			delivered := false
 			if progress != nil {
 				if isSilent || suppressDuplicate {
-					progress.finish(e.i18n.T(MsgProgressEnded))
+					progress.finish(progress.tr.T(MsgProgressEnded), "")
 				} else {
 					body := e.renderOutgoingContentForWorkspace(p, appendReplyFooter(fullResponse, statusFooter), workspaceDir)
-					delivered = progress.finish(body)
+					status := progress.tr.Tf(MsgProgressDone, turnDuration.Truncate(time.Second))
+					if event.ResultStatus == ResultStatusError {
+						status = progress.tr.T(MsgProgressFailed)
+					}
+					delivered = progress.finish(status, body)
 				}
 			}
 			if delivered {
-				slog.Debug("final answer delivered in progress reply", "response_len", len(fullResponse))
+				slog.Debug("progress handler took responsibility for final reply", "response_len", len(fullResponse))
 			} else if streamCard != nil && !streamCard.Failed() {
 				sp.finish("", "") // cleanup preview (should be no-op if card was active)
 				// Silent reply: never render the NO_REPLY marker into the card.

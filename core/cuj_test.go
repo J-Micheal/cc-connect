@@ -3753,6 +3753,7 @@ type cujProgressPlatform struct {
 }
 type cujProgressReply struct {
 	owner   string
+	status  string
 	updates []string
 	final   string
 	results chan cujProgressReply
@@ -3762,8 +3763,8 @@ func (p *cujProgressPlatform) StartProgressReply(_ context.Context, rc any, _ ti
 	return &cujProgressReply{owner: rc.(string), results: p.results}
 }
 func (r *cujProgressReply) Update(text string) { r.updates = append(r.updates, text) }
-func (r *cujProgressReply) Finish(text string) bool {
-	r.final = text
+func (r *cujProgressReply) Finish(status, answer string) bool {
+	r.status, r.final = status, answer
 	r.results <- *r
 	return true
 }
@@ -3806,7 +3807,7 @@ func TestCUJ_I8_ProgressKeepsQueuedRepliesSeparate(t *testing.T) {
 	s.events <- Event{Type: EventToolUse, ToolName: "Bash", ToolInput: "rg private file.go", RequestID: "two"}
 	first := finish("final one")
 	updates := strings.Join(first.updates, "\n")
-	if first.owner != "first" || first.final != "final one" || strings.Contains(updates, "private") ||
+	if first.owner != "first" || first.final != "final one" || !strings.Contains(first.status, "耗时") || strings.Contains(updates, "private") ||
 		!strings.Contains(updates, "我先核对日志时间。") || !strings.Contains(updates, "已查询日志") || !strings.Contains(updates, "查看相关代码") {
 		t.Fatalf("incorrect first turn %+v", first)
 	}

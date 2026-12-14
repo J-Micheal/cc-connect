@@ -9,17 +9,18 @@ import (
 	"unicode/utf8"
 )
 
-// ProgressReplyPlatform can replace a delayed progress message with the
-// final answer. Unlike rich cards this never receives raw agent events.
+// ProgressReplyPlatform manages a delayed progress message for one turn.
+// Unlike rich cards this never receives raw agent events.
 type ProgressReplyPlatform interface {
 	StartProgressReply(context.Context, any, time.Time, Language) ProgressReply
 }
 
 type ProgressReply interface {
 	Update(summary string)
-	// Finish stops updates and returns true when the platform has taken
-	// responsibility for delivery (including an uncertain final ACK).
-	Finish(answer string) bool
+	// Finish closes the progress message with status. A nonempty answer
+	// is a separate reply. Return false to request ordinary delivery of
+	// the answer, or of the status when there is no answer.
+	Finish(status, answer string) bool
 }
 
 type turnProgress struct {
@@ -165,11 +166,11 @@ func (t *turnProgress) resume() {
 	}
 }
 
-func (t *turnProgress) finish(answer string) bool {
+func (t *turnProgress) finish(status, answer string) bool {
 	if t == nil || t.reply == nil {
 		return false
 	}
 	reply := t.reply
 	t.reply = nil
-	return reply.Finish(answer)
+	return reply.Finish(status, answer)
 }

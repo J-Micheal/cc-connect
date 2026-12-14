@@ -10,7 +10,7 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
-func TestWSProgress_OneStreamPerCallback(t *testing.T) {
+func TestWSProgress_SeparateFinalKeepsOriginalCallback(t *testing.T) {
 	f := newWSQuotaFixture(t, quotaOptions(30, 100))
 	p := f.p
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -20,7 +20,7 @@ func TestWSProgress_OneStreamPerCallback(t *testing.T) {
 		t.Fatal("progress enabled by default")
 	}
 	p.liveProgress = true
-	if p.StartProgressReply(ctx, rc, time.Now(), core.LangChinese).Finish("fast") || f.count("aibot_respond_msg") != 0 {
+	if p.StartProgressReply(ctx, rc, time.Now(), core.LangChinese).Finish("已完成", "fast") || f.count("aibot_respond_msg") != 0 {
 		t.Fatal("fast task must use normal delivery")
 	}
 	start := func(id string, lifetime time.Duration) *wsProgressReply {
@@ -46,8 +46,11 @@ func TestWSProgress_OneStreamPerCallback(t *testing.T) {
 	a.Update("已查询日志，正在查看代码。")
 	wait(2)
 	wait(3) // No new status. Refresh only the elapsed time in the same stream.
-	if !a.Finish("正式答案") {
+	if !a.Finish("已完成", "正式答案") {
 		t.Fatal("final was not delivered")
+	}
+	if got := f.count("aibot_respond_msg"); got != 5 {
+		t.Fatalf("want three updates, one completion and a separate answer, got %d frames", got)
 	}
 	b := start("b", 40*time.Millisecond)
 	select {
@@ -55,17 +58,17 @@ func TestWSProgress_OneStreamPerCallback(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("expired stream not closed")
 	}
-	if b.Finish("late answer") {
+	if b.Finish("已完成", "late answer") {
 		t.Fatal("late answer should use normal delivery")
 	}
 	c := start("c", time.Minute)
-	wait(7)
-	if c.Finish(strings.Repeat("长", 7000)) {
+	wait(8)
+	if c.Finish("已完成", strings.Repeat("长", 7000)) {
 		t.Fatal("oversized answer should use chunked delivery")
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.frames) != 8 {
+	if len(f.frames) != 9 {
 		t.Fatalf("got %d frames", len(f.frames))
 	}
 	var previous string
@@ -73,8 +76,8 @@ func TestWSProgress_OneStreamPerCallback(t *testing.T) {
 		id, content string
 		finish      bool
 	}{
-		{"a", "排查日志", false}, {"a", "查看代码", false}, {"a", "查看代码", false}, {"a", "正式答案", true},
-		{"b", "排查日志", false}, {"b", "单独发", true}, {"c", "排查日志", false}, {"c", "回复较长", true},
+		{"a", "排查日志", false}, {"a", "查看代码", false}, {"a", "查看代码", false}, {"a", "已完成", true}, {"a", "正式答案", true},
+		{"b", "排查日志", false}, {"b", "单独发", true}, {"c", "排查日志", false}, {"c", "已完成", true},
 	} {
 		frame := f.frames[i]
 		var body struct {
@@ -87,8 +90,12 @@ func TestWSProgress_OneStreamPerCallback(t *testing.T) {
 		if err := json.Unmarshal(frame.Body, &body); err != nil {
 			t.Fatal(err)
 		}
-		if frame.Headers.ReqID != expected.id || frame.Cmd != "aibot_respond_msg" || body.MsgType != "stream" || body.Stream.ID != expected.id+"-stream" ||
-			body.Stream.Finish != expected.finish || !strings.Contains(body.Stream.Content, expected.content) || (i == 3 && body.Stream.Content != expected.content) {
+		sameStream := body.Stream.ID == expected.id+"-stream"
+		isAnswer := i == 4
+		if frame.Headers.ReqID != expected.id || frame.Cmd != "aibot_respond_msg" || body.MsgType != "stream" ||
+			body.Stream.ID == "" || sameStream == isAnswer || body.Stream.Finish != expected.finish ||
+			!strings.Contains(body.Stream.Content, expected.content) || (isAnswer && body.Stream.Content != expected.content) ||
+			(!isAnswer && strings.Contains(body.Stream.Content, "正式答案")) {
 			t.Fatalf("invalid stream frame %d: %s", i, frame.Body)
 		}
 		if i == 2 && body.Stream.Content == previous {

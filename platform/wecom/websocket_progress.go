@@ -95,7 +95,7 @@ func (r *wsProgressReply) run(delay, interval, heartbeat, lifetime time.Duration
 			return
 		case <-expiry:
 			r.open = false
-			if err := r.send(r.tr.T(core.MsgProgressLater), true); err != nil {
+			if err := r.send(r.streamID, r.tr.T(core.MsgProgressLater), true); err != nil {
 				slog.Warn("wecom-ws: could not close long progress reply", "error", err)
 			}
 			return
@@ -123,7 +123,7 @@ func (r *wsProgressReply) run(delay, interval, heartbeat, lifetime time.Duration
 			continue
 		}
 		body := "⏳ **" + r.tr.Tf(core.MsgProgressHeading, now.Sub(r.started).Truncate(time.Second)) + "**\n" + summary
-		if err := r.send(body, false); err != nil {
+		if err := r.send(r.streamID, body, false); err != nil {
 			slog.Warn("wecom-ws: progress update failed, keeping normal final delivery", "error", err)
 			return
 		}
@@ -135,28 +135,36 @@ func (r *wsProgressReply) run(delay, interval, heartbeat, lifetime time.Duration
 	}
 }
 
-func (r *wsProgressReply) Finish(answer string) bool {
+func (r *wsProgressReply) Finish(status, answer string) bool {
 	close(r.stop)
 	<-r.done
 	if !r.open {
 		return false
 	}
+	if err := r.send(r.streamID, status, true); err != nil {
+		// Only the status was attempted. Even an ambiguous ACK must not
+		// suppress the answer. The normal path handles a retired callback.
+		slog.Warn("wecom-ws: progress finalization failed", "error", err)
+		return answer == "" && errors.Is(err, core.ErrMaybeDelivered)
+	}
+	if answer == "" {
+		return true
+	}
 	answer = repairBoldFlanking(answer)
-	tooLong := len(answer) > wsStreamMaxBytes
-	if tooLong {
-		answer = r.tr.T(core.MsgProgressLong)
+	if len(answer) > wsStreamMaxBytes {
+		return false
 	}
-	if err := r.send(answer, true); err != nil {
-		// A missing final ACK is not evidence of failure. Do not blindly
-		// resend a possibly delivered answer as a second message.
+	// A fresh stream ID creates a new message, while the original
+	// callback ID keeps the reply attached to the right question.
+	if err := r.send(rand.Text(), answer, true); err != nil {
 		uncertain := errors.Is(err, core.ErrMaybeDelivered)
-		slog.Warn("wecom-ws: progress finalization failed", "uncertain", uncertain, "error", err)
-		return !tooLong && uncertain
+		slog.Warn("wecom-ws: final reply failed", "uncertain", uncertain, "error", err)
+		return uncertain // never duplicate an answer after a missing ACK
 	}
-	return !tooLong
+	return true
 }
 
-func (r *wsProgressReply) send(body string, finish bool) error {
+func (r *wsProgressReply) send(streamID, body string, finish bool) error {
 	rc := r.rc
 	rc.state.mu.Lock()
 	defer rc.state.mu.Unlock()
@@ -170,7 +178,7 @@ func (r *wsProgressReply) send(body string, finish bool) error {
 		ctx, stop = context.WithTimeout(ctx, wsAckTimeout+time.Second)
 		defer stop()
 	}
-	return r.p.writeAndWaitCallbackAck(ctx, wsStreamFrame(rc.reqID, r.streamID, body, finish), rc)
+	return r.p.writeAndWaitCallbackAck(ctx, wsStreamFrame(rc.reqID, streamID, body, finish), rc)
 }
 
 func wsStreamFrame(reqID, id, content string, finish bool) map[string]any {
