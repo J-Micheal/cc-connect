@@ -357,21 +357,22 @@ type RateLimitCfg struct {
 
 // Engine routes messages between platforms and the agent for a single project.
 type Engine struct {
-	name                  string
-	agent                 Agent
-	platforms             []Platform
-	sessions              *SessionManager
-	ctx                   context.Context
-	cancel                context.CancelFunc
-	i18n                  *I18n
-	speech                SpeechCfg
-	tts                   *TTSCfg
-	display               DisplayCfg
-	injectSender          bool
-	attachmentSendEnabled bool
-	startedAt             time.Time
-	usage                 usageTracker
-	progress              progressStore
+	name                   string
+	agent                  Agent
+	platforms              []Platform
+	sessions               *SessionManager
+	ctx                    context.Context
+	cancel                 context.CancelFunc
+	i18n                   *I18n
+	speech                 SpeechCfg
+	tts                    *TTSCfg
+	display                DisplayCfg
+	injectSender           bool
+	attachmentSendDisabled atomic.Bool
+	generatedFileLimit     atomic.Int64
+	startedAt              time.Time
+	usage                  usageTracker
+	progress               progressStore
 
 	providerSaveFunc        func(providerName string) error
 	providerAddSaveFunc     func(p ProviderConfig) error
@@ -832,7 +833,6 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 		ctx:                        ctx,
 		cancel:                     cancel,
 		i18n:                       NewI18n(lang),
-		attachmentSendEnabled:      true,
 		display:                    DisplayCfg{Mode: "full", ThinkingMessages: true, ThinkingMaxLen: defaultThinkingMaxLen, ToolMaxLen: defaultToolMaxLen, ToolMessages: true, CardMode: "legacy"},
 		commands:                   NewCommandRegistry(),
 		skills:                     NewSkillRegistry(),
@@ -1126,7 +1126,7 @@ func (e *Engine) SetInjectSender(v bool) {
 
 // SetAttachmentSendEnabled controls whether side-channel image/file delivery is allowed.
 func (e *Engine) SetAttachmentSendEnabled(v bool) {
-	e.attachmentSendEnabled = v
+	e.attachmentSendDisabled.Store(!v)
 }
 
 // SetObserveConfig enables terminal session observation.
@@ -4464,6 +4464,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	e.progress.begin(msg, session, lockGen, turnStart)
 
 	e.i18n.DetectAndSet(msg.Content)
+	// Session startup and resume can take longer than the first progress
+	// delay. Attach to this accepted turn before waiting on the agent.
+	progress := e.startTurnProgress(p, msg.ReplyCtx, turnStart)
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -4472,7 +4475,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, sessionOwnerKey)
 	if state == nil {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageDiscardedBySessionReset))
+		if !progress.finish(e.i18n.T(MsgMessageDiscardedBySessionReset), "") {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgMessageDiscardedBySessionReset))
+		}
 		return // /new or /cancel retired this turn before its process could start.
 	}
 	// Persist only accepted messages. A turn retired during startup must not
@@ -4507,7 +4512,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 
 	if state.agentSession == nil {
 		e.progress.observe(session, lockGen, Event{Type: EventError, Content: e.i18n.T(MsgFailedToStartAgentSession)}, time.Now())
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
+		if !progress.finish(e.i18n.T(MsgProgressFailed), e.i18n.T(MsgFailedToStartAgentSession)) {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgFailedToStartAgentSession))
+		}
 		e.notifyDroppedQueuedMessages(state, fmt.Errorf("failed to start agent session"))
 		return
 	}
@@ -4576,6 +4583,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	as := state.agentSession // capture under lock to avoid race with cleanup
 	state.mu.Unlock()
 
+	sender, files := e.fileTurn(p, as)
 	// Run Send concurrently with processInteractiveEvents. Some agents block inside
 	// Send until the prompt turn finishes (e.g. ACP session/prompt); they may emit
 	// EventPermissionRequest while blocked — the event loop must run in parallel.
@@ -4585,7 +4593,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			sendDone <- fmt.Errorf("agent session became nil")
 			return
 		}
-		err := as.Send(promptContent, msg.MessageID, msg.Images, msg.Files)
+		err := sender.Send(promptContent, msg.MessageID, msg.Images, msg.Files)
 		if err == nil && bootstrapHistory {
 			session.MarkHistoryBootstrapped(agent.Name())
 			sessions.Save()
@@ -4593,7 +4601,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		sendDone <- err
 	}()
 
-	e.processInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen)
+	e.runInteractiveEvents(state, session, sessions, interactiveKey, msg.MessageID, turnStart, stopTyping, sendDone, msg.ReplyCtx, lockGen, progress, files)
 	if elapsed := time.Since(sendStart); elapsed >= slowAgentSend {
 		slog.Warn("slow agent send", "elapsed", elapsed, "session", msg.SessionKey, "content_len", len(msg.Content))
 	}
@@ -6108,6 +6116,19 @@ func (e *Engine) agentErrorReply(err error) (string, string) {
 
 func (e *Engine) processInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64) {
 	state.mu.Lock()
+	p := state.platform
+	state.mu.Unlock()
+	progress := e.startTurnProgress(p, replyCtx, turnStart)
+	e.runInteractiveEvents(state, session, sessions, sessionKey, msgID, turnStart, stopTypingFn, sendDone, replyCtx, lockGen, progress, nil)
+}
+
+func (e *Engine) runInteractiveEvents(state *interactiveState, session *Session, sessions *SessionManager, sessionKey string, msgID string, turnStart time.Time, stopTypingFn func(), sendDone <-chan error, replyCtx any, lockGen uint64, progress *turnProgress, files GeneratedFileTurn) {
+	defer func() {
+		if files != nil {
+			files.Close()
+		}
+	}()
+	state.mu.Lock()
 	deliveryLabel := state.deliveryLabel
 	state.mu.Unlock()
 	if msgID != "" {
@@ -6190,6 +6211,13 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	cp := newCompactProgressWriter(e.ctx, state.platform, state.replyCtx, e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
 	state.mu.Unlock()
 
+	defer func() { progress.finish(e.i18n.T(MsgExecutionStopped), "") }()
+	sendTerminal := func(p Platform, text string) {
+		if !progress.finish(e.i18n.T(MsgProgressFailed), text) {
+			e.send(p, replyCtx, text)
+		}
+	}
+
 	// Send instant confirmation reply if enabled and no streaming card is active.
 	// Streaming cards provide their own "processing" indicator, so instant reply
 	// is only needed when the platform doesn't support cards or card creation failed.
@@ -6266,7 +6294,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				state.mu.Lock()
 				p := state.platform
 				state.mu.Unlock()
-				e.send(p, replyCtx, userMsg)
+				sendTerminal(p, userMsg)
 				return
 			}
 			continue
@@ -6280,7 +6308,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.eventsNeedResync = true
 			p := state.platform
 			state.mu.Unlock()
-			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgAgentIdleTimeout), e.eventIdleTimeout))
+			sendTerminal(p, fmt.Sprintf(e.i18n.T(MsgAgentIdleTimeout), e.eventIdleTimeout))
 			e.notifyDroppedQueuedMessagesWithText(state, e.i18n.T(MsgQueuedMessageTimedOut))
 			e.cleanupInteractiveState(sessionKey, state)
 			return
@@ -6294,7 +6322,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			state.mu.Lock()
 			p := state.platform
 			state.mu.Unlock()
-			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError),
+			sendTerminal(p, fmt.Sprintf(e.i18n.T(MsgError),
 				fmt.Sprintf("agent turn exceeded maximum time (%v), stopping", e.maxTurnTime)))
 
 			// Two-phase shutdown: first try a graceful stop so the agent can
@@ -6395,6 +6423,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		}
 
 		e.progress.observe(session, lockGen, event, time.Now())
+		progress.observe(event)
 		if e.display.FinalOnly {
 			switch event.Type {
 			case EventToolUse:
@@ -6883,6 +6912,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					UpdatedInput: event.ToolInputRaw,
 				})
 				e.progress.resume(session, lockGen, time.Now())
+				progress.resume()
 				continue
 			}
 
@@ -6965,6 +6995,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 			<-pending.Resolved
 			e.progress.resume(session, lockGen, time.Now())
+			progress.resume()
 			slog.Info("permission resolved", "request_id", event.RequestID)
 
 			// The stream preview was frozen+detached when this permission
@@ -7056,6 +7087,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 			}
 			if standaloneSilentSegment && isSilentReply(fullResponse) {
 				fullResponse = strings.Join(textParts, "")
+			}
+			if files != nil {
+				fullResponse = e.deliverTurnFiles(files, state, p, replyCtx, fullResponse, event.ResultStatus)
+				files = nil
 			}
 			if fullResponse == "" {
 				state.mu.Lock()
@@ -7282,8 +7317,24 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 			replyStart := time.Now()
 
-			// --- StreamingCard path ---
-			if streamCard != nil && !streamCard.Failed() {
+			// Finalize progress before sending a distinct, rendered answer.
+			// Silent and already delivered turns only close the status.
+			delivered := false
+			if progress != nil {
+				if isSilent || suppressDuplicate {
+					progress.finish(progress.tr.T(MsgProgressEnded), "")
+				} else {
+					body := e.renderOutgoingContentForWorkspace(p, appendReplyFooter(fullResponse, statusFooter), workspaceDir)
+					status := progress.tr.Tf(MsgProgressDone, turnDuration.Truncate(time.Second))
+					if event.ResultStatus == ResultStatusError {
+						status = progress.tr.T(MsgProgressFailed)
+					}
+					delivered = progress.finish(status, body)
+				}
+			}
+			if delivered {
+				slog.Debug("progress handler took responsibility for final reply", "response_len", len(fullResponse))
+			} else if streamCard != nil && !streamCard.Failed() {
 				sp.finish("", "") // cleanup preview (should be no-op if card was active)
 				// Silent reply: never render the NO_REPLY marker into the card.
 				// cardAnswerText holds only the text streamed BEFORE the marker
@@ -7556,13 +7607,17 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				as := state.agentSession // capture under lock to avoid race with cleanup
 				state.mu.Unlock()
 
+				var sender turnSender = as
+				if !synthetic {
+					sender, files = e.fileTurn(queued.platform, as)
+				}
 				nextSend := make(chan error, 1)
 				go func() {
 					if as == nil {
 						nextSend <- fmt.Errorf("agent session became nil")
 						return
 					}
-					nextSend <- as.Send(queuedPrompt, queued.messageID, queued.images, queued.files)
+					nextSend <- sender.Send(queuedPrompt, queued.messageID, queued.images, queued.files)
 				}()
 				pendingSend = nextSend
 
@@ -7587,6 +7642,10 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 				// it for the reply quote. Without this reassignment, msg2's
 				// reply would quote msg1's bubble.
 				replyCtx = queued.replyCtx
+				progress = nil
+				if !synthetic {
+					progress = e.startTurnProgress(queued.platform, replyCtx, turnStart)
+				}
 				// Rich-mode per-turn state must reset too — otherwise EventText for
 				// the queued message would StreamRichCardText against the previous
 				// turn's cardID, overwriting that card's body with the new turn's
@@ -7705,7 +7764,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 					Platform:   p.Name(),
 					Error:      event.Error.Error(),
 				})
-				e.send(p, replyCtx, userMsg)
+				sendTerminal(p, userMsg)
 			}
 			// Only drop queued messages if the agent session is dead.
 			// Some agents (e.g. Codex) emit EventError for per-turn failures
@@ -7729,7 +7788,7 @@ channelClosed:
 		state.mu.Lock()
 		p := state.platform
 		state.mu.Unlock()
-		e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgError), "agent process exited"))
+		sendTerminal(p, fmt.Sprintf(e.i18n.T(MsgError), "agent process exited"))
 		return
 	}
 
@@ -7929,13 +7988,14 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 
 		session.AddHistory("user", queued.content)
 
+		sender, files := e.fileTurn(queued.platform, as)
 		sendDone := make(chan error, 1)
 		go func() {
 			if as == nil {
 				sendDone <- fmt.Errorf("agent session became nil")
 				return
 			}
-			sendDone <- as.Send(prompt, queued.messageID, queued.images, queued.files)
+			sendDone <- sender.Send(prompt, queued.messageID, queued.images, queued.files)
 		}()
 
 		var stopTyping func()
@@ -7947,7 +8007,9 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Lock()
 		state.deliveryLabel = ""
 		state.mu.Unlock()
-		e.processInteractiveEvents(state, session, sessions, sessionKey, queued.messageID, time.Now(), stopTyping, sendDone, queued.replyCtx, lockGen)
+		started := time.Now()
+		progress := e.startTurnProgress(queued.platform, queued.replyCtx, started)
+		e.runInteractiveEvents(state, session, sessions, sessionKey, queued.messageID, started, stopTyping, sendDone, queued.replyCtx, lockGen, progress, files)
 	}
 }
 
@@ -12946,7 +13008,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
 	}
-	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
+	if (len(images) > 0 || len(files) > 0) && e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13024,7 +13086,7 @@ func (e *Engine) SendToSessionInWorkDir(sessionKey, message string, images []Ima
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
 	}
-	if (len(images) > 0 || len(files) > 0) && !e.attachmentSendEnabled {
+	if (len(images) > 0 || len(files) > 0) && e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13291,7 +13353,7 @@ func (e *Engine) SendAudiosToSession(sessionKey string, audios []FileAttachment)
 	if err != nil {
 		return err
 	}
-	if !e.attachmentSendEnabled {
+	if e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 
@@ -13335,7 +13397,7 @@ func (e *Engine) SendVideosToSession(sessionKey string, videos []FileAttachment)
 	if err != nil {
 		return err
 	}
-	if !e.attachmentSendEnabled {
+	if e.attachmentSendDisabled.Load() {
 		return ErrAttachmentSendDisabled
 	}
 

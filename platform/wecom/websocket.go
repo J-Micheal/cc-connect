@@ -53,6 +53,9 @@ type WSPlatform struct {
 	attachmentMergeWindow time.Duration
 	memberDirectory       *wsMemberDirectory
 	queueCards            wsQueueCards
+	liveProgress          bool
+	autoSendFiles         bool
+	progressBudget        wsProgressBudget
 }
 
 const (
@@ -73,8 +76,10 @@ type wsReplyContext struct {
 }
 
 type wsReplyState struct {
-	mu       sync.Mutex
-	unusable bool // a failed ACK wait makes later ACKs for this req_id ambiguous
+	fileMu      sync.Mutex
+	fileResults map[[32]byte]error
+	mu          sync.Mutex
+	unusable    bool // a failed ACK wait makes later ACKs for this req_id ambiguous
 }
 
 // --- WebSocket protocol frame types (matching official SDK) ---
@@ -95,8 +100,9 @@ type wsFrameHeaders struct {
 }
 
 type wsAckResult struct {
-	frame wsFrame
-	err   error
+	uncertain bool // write attempted but no definitive ACK
+	frame     wsFrame
+	err       error
 }
 
 // wsMsgCallbackBody is the body of an aibot_msg_callback frame.
@@ -170,7 +176,11 @@ func newWebSocket(opts map[string]any) (core.Platform, error) {
 		return nil, err
 	}
 
+	liveProgress, _ := opts["live_progress"].(bool)
+	autoSendFiles, _ := opts["auto_send_files"].(bool)
 	return &WSPlatform{
+		liveProgress:          liveProgress,
+		autoSendFiles:         autoSendFiles,
 		botID:                 botID,
 		secret:                secret,
 		allowFrom:             allowFrom,
@@ -273,7 +283,7 @@ func (p *WSPlatform) runConnection() error {
 		p.pendingAcks.Range(func(key, value any) bool {
 			if ch, ok := value.(chan wsAckResult); ok {
 				select {
-				case ch <- wsAckResult{err: fmt.Errorf("wecom-ws: connection closed")}:
+				case ch <- wsAckResult{uncertain: true, err: fmt.Errorf("wecom-ws: connection closed")}:
 				default:
 				}
 			}
@@ -506,7 +516,7 @@ func (p *WSPlatform) Reply(ctx context.Context, rctx any, content string) error 
 	if content == "" {
 		return nil
 	}
-	if len(content) > 20480 {
+	if len(content) > wsStreamMaxBytes {
 		return p.Send(ctx, rctx, content)
 	}
 
@@ -557,19 +567,7 @@ func (p *WSPlatform) replyStream(ctx context.Context, rc wsReplyContext, content
 		chatID = rc.userID
 	}
 
-	streamID := p.generateReqID("stream")
-	frame := map[string]any{
-		"cmd":     "aibot_respond_msg",
-		"headers": map[string]string{"req_id": rc.reqID},
-		"body": map[string]any{
-			"msgtype": "stream",
-			"stream": map[string]any{
-				"id":      streamID,
-				"finish":  true,
-				"content": repairBoldFlanking(content),
-			},
-		},
-	}
+	frame := wsStreamFrame(rc.reqID, p.generateReqID("stream"), repairBoldFlanking(content), true)
 	if rc.state == nil {
 		return p.writeWithQuota(ctx, frame, quotaTarget{recipient: chatID})
 	}
@@ -579,7 +577,7 @@ func (p *WSPlatform) replyStream(ctx context.Context, rc wsReplyContext, content
 		return p.Send(ctx, rc, content)
 	}
 	defer rc.state.mu.Unlock()
-	if rc.chatType != "group" {
+	if rc.chatType != "group" && !p.liveProgress {
 		return p.writeWithQuota(ctx, frame, quotaTarget{recipient: chatID})
 	}
 	return p.writeAndWaitCallbackAck(ctx, frame, rc)
@@ -891,6 +889,9 @@ func (p *WSPlatform) writeAndWaitCallbackAck(ctx context.Context, frame map[stri
 		if rc.state != nil {
 			rc.state.unusable = true
 		}
+		if result.uncertain {
+			err = fmt.Errorf("%w: %w", core.ErrMaybeDelivered, err)
+		}
 		return fmt.Errorf("wecom-ws: callback reply %s: %w", rc.reqID, err)
 	}
 	return result.err
@@ -939,17 +940,20 @@ func (p *WSPlatform) writeAndWaitResult(ctx context.Context, frame map[string]an
 	permit.finish(attempted)
 	if err != nil {
 		p.pendingAcks.Delete(reqID)
-		return wsAckResult{}, err
+		return wsAckResult{uncertain: attempted}, err
 	}
 
 	select {
 	case result := <-ch:
+		if result.uncertain {
+			return result, result.err
+		}
 		return result, nil
 	case <-ctx.Done():
 		p.pendingAcks.Delete(reqID)
-		return wsAckResult{}, ctx.Err()
+		return wsAckResult{uncertain: true}, ctx.Err()
 	case <-time.After(timeout):
 		p.pendingAcks.Delete(reqID)
-		return wsAckResult{}, errWSAckTimeout
+		return wsAckResult{uncertain: true}, errWSAckTimeout
 	}
 }

@@ -498,6 +498,7 @@ const (
 	EventError             EventType = "error"              // error occurred
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventUserInputRequest  EventType = "user_input_request" // non-blocking question; answer is a user message
+	EventCommentary        EventType = "commentary"         // explicitly public mid-turn narration, never reasoning or a final answer
 	EventThinking          EventType = "thinking"           // thinking/processing status
 	EventModelSwitch       EventType = "model_switch"       // agent CLI moved the turn to another model on its own (see ModelSwitch)
 )
@@ -556,7 +557,7 @@ type Event struct {
 	ToolExitCode             *int           // optional exit code for EventToolResult
 	ToolSuccess              *bool          // optional success flag for EventToolResult
 	SessionID                string         // agent-managed session ID for conversation continuity
-	RequestID                string         // unique request ID for EventPermissionRequest
+	RequestID                string         // permission request ID or tool item ID (when available)
 	Questions                []UserQuestion // populated when ToolName == "AskUserQuestion"
 	Done                     bool
 	ResultStatus             ResultStatus // terminal evidence; absent is unknown, not success

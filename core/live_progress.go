@@ -184,6 +184,9 @@ func (p *progressStore) observe(session *Session, gen uint64, event Event, now t
 	v := &run.view
 	item := ProgressEvent{Kind: string(event.Type), Time: now, Tool: progressText(event.ToolName, 100)}
 	switch event.Type {
+	case EventCommentary:
+		v.Status = "working"
+		item.Text = publicProgressNote(event.Content)
 	case EventThinking:
 		v.Status = "thinking" // status only; never retain private reasoning payloads
 	case EventToolUse:

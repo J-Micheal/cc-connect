@@ -192,6 +192,27 @@ func (i *I18n) SetLang(lang Language) {
 type MsgKey string
 
 const (
+	MsgOutputFileFailed    MsgKey = "output_file_failed"
+	MsgOutputFileSent      MsgKey = "output_file_sent"
+	MsgProgressHeading     MsgKey = "progress_heading"
+	MsgProgressStart       MsgKey = "progress_start"
+	MsgProgressAnalyze     MsgKey = "progress_analyze"
+	MsgProgressWait        MsgKey = "progress_wait"
+	MsgProgressEnded       MsgKey = "progress_ended"
+	MsgProgressLater       MsgKey = "progress_later"
+	MsgProgressDone        MsgKey = "progress_done"
+	MsgProgressFailed      MsgKey = "progress_failed"
+	MsgProgressLogs        MsgKey = "progress_logs"
+	MsgProgressLogsDone    MsgKey = "progress_logs_done"
+	MsgProgressCode        MsgKey = "progress_code"
+	MsgProgressCodeDone    MsgKey = "progress_code_done"
+	MsgProgressMetrics     MsgKey = "progress_metrics"
+	MsgProgressMetricsDone MsgKey = "progress_metrics_done"
+	MsgProgressTests       MsgKey = "progress_tests"
+	MsgProgressTestsDone   MsgKey = "progress_tests_done"
+	MsgProgressLookup      MsgKey = "progress_lookup"
+	MsgProgressWork        MsgKey = "progress_work"
+
 	MsgStarting                  MsgKey = "starting"
 	MsgThinking                  MsgKey = "thinking"
 	MsgTool                      MsgKey = "tool"
@@ -1081,6 +1102,147 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "未驗證：未收集即時執行證據。",
 		LangJapanese:           "未確認：実行時の証拠は収集されていません。",
 		LangSpanish:            "Sin verificar: no se recopilaron pruebas en ejecución.",
+	},
+
+	MsgOutputFileSent: {
+		LangEnglish:            "The attachment was sent to this chat.",
+		LangChinese:            "附件已发送到本会话。",
+		LangTraditionalChinese: "附件已傳送到此對話。",
+		LangJapanese:           "このチャットに添付ファイルを送信しました。",
+		LangSpanish:            "Se ha enviado el archivo a este chat.",
+	},
+	MsgOutputFileFailed: {
+		LangEnglish:            "Delivery of one or more attachments could not be confirmed.",
+		LangChinese:            "有附件未能确认送达，请检查本会话中的文件。",
+		LangTraditionalChinese: "有附件未能確認送達，請檢查此對話中的檔案。",
+		LangJapanese:           "一部の添付ファイルの送信を確認できませんでした。",
+		LangSpanish:            "No se pudo confirmar la entrega de uno o más archivos.",
+	},
+	MsgProgressHeading: {
+		LangEnglish:            "Working · %s",
+		LangChinese:            "正在处理 · %s",
+		LangTraditionalChinese: "正在處理 · %s",
+		LangJapanese:           "処理中 · %s",
+		LangSpanish:            "En curso · %s",
+	},
+	MsgProgressStart: {
+		LangEnglish:            "I’m reviewing your request.",
+		LangChinese:            "我正在梳理你的问题。",
+		LangTraditionalChinese: "我正在整理你的問題。",
+		LangJapanese:           "依頼の内容を確認しています。",
+		LangSpanish:            "Estoy revisando tu solicitud.",
+	},
+	MsgProgressAnalyze: {
+		LangEnglish:            "I’m checking the results.",
+		LangChinese:            "我正在核对结果。",
+		LangTraditionalChinese: "我正在核對結果。",
+		LangJapanese:           "結果を確認しています。",
+		LangSpanish:            "Estoy comprobando los resultados.",
+	},
+	MsgProgressWait: {
+		LangEnglish:            "Waiting for your reply.",
+		LangChinese:            "正在等你回复。",
+		LangTraditionalChinese: "正在等你回覆。",
+		LangJapanese:           "返信を待っています。",
+		LangSpanish:            "Esperando tu respuesta.",
+	},
+	MsgProgressEnded: {
+		LangEnglish:            "Finished.",
+		LangChinese:            "本次处理已结束。",
+		LangTraditionalChinese: "本次處理已結束。",
+		LangJapanese:           "処理が終了しました。",
+		LangSpanish:            "Proceso finalizado.",
+	},
+	MsgProgressLater: {
+		LangEnglish:            "I’m still working. The result will arrive separately.",
+		LangChinese:            "我还在处理，稍后会单独发结果。",
+		LangTraditionalChinese: "我還在處理，稍後會另發結果。",
+		LangJapanese:           "引き続き処理中です。結果は別のメッセージでお送りします。",
+		LangSpanish:            "Sigo trabajando. Enviaré el resultado aparte.",
+	},
+	MsgProgressDone: {
+		LangEnglish:            "✅ **Completed · %s elapsed**",
+		LangChinese:            "✅ **已完成 · 耗时 %s**",
+		LangTraditionalChinese: "✅ **已完成 · 耗時 %s**",
+		LangJapanese:           "✅ **完了 · 所要時間 %s**",
+		LangSpanish:            "✅ **Completado en %s**",
+	},
+	MsgProgressFailed: {
+		LangEnglish:            "⚠️ **Task failed**",
+		LangChinese:            "⚠️ **处理失败**",
+		LangTraditionalChinese: "⚠️ **處理失敗**",
+		LangJapanese:           "⚠️ **処理に失敗しました**",
+		LangSpanish:            "⚠️ **Error al procesar la tarea**",
+	},
+	MsgProgressLogs: {
+		LangEnglish:            "I’m checking the logs.",
+		LangChinese:            "我正在排查日志。",
+		LangTraditionalChinese: "我正在檢查日誌。",
+		LangJapanese:           "ログを調べています。",
+		LangSpanish:            "Estoy revisando los registros.",
+	},
+	MsgProgressLogsDone: {
+		LangEnglish:            "Logs retrieved",
+		LangChinese:            "已查询日志",
+		LangTraditionalChinese: "已查詢日誌",
+		LangJapanese:           "ログを取得しました",
+		LangSpanish:            "Registros consultados",
+	},
+	MsgProgressCode: {
+		LangEnglish:            "I’m checking the relevant code.",
+		LangChinese:            "我正在查看相关代码。",
+		LangTraditionalChinese: "我正在查看相關程式碼。",
+		LangJapanese:           "関連するコードを確認しています。",
+		LangSpanish:            "Estoy revisando el código relacionado.",
+	},
+	MsgProgressCodeDone: {
+		LangEnglish:            "Code inspected",
+		LangChinese:            "已查看相关代码",
+		LangTraditionalChinese: "已查看相關程式碼",
+		LangJapanese:           "関連するコードを確認しました",
+		LangSpanish:            "Código revisado",
+	},
+	MsgProgressMetrics: {
+		LangEnglish:            "I’m checking monitoring data.",
+		LangChinese:            "我正在核对监控指标。",
+		LangTraditionalChinese: "我正在核對監控指標。",
+		LangJapanese:           "監視メトリクスを確認しています。",
+		LangSpanish:            "Estoy consultando las métricas.",
+	},
+	MsgProgressMetricsDone: {
+		LangEnglish:            "Metrics retrieved",
+		LangChinese:            "已查询监控指标",
+		LangTraditionalChinese: "已查詢監控指標",
+		LangJapanese:           "メトリクスを取得しました",
+		LangSpanish:            "Métricas consultadas",
+	},
+	MsgProgressTests: {
+		LangEnglish:            "I’m running tests.",
+		LangChinese:            "我正在运行测试。",
+		LangTraditionalChinese: "我正在執行測試。",
+		LangJapanese:           "テストを実行しています。",
+		LangSpanish:            "Estoy ejecutando pruebas.",
+	},
+	MsgProgressTestsDone: {
+		LangEnglish:            "Test run finished",
+		LangChinese:            "已运行测试",
+		LangTraditionalChinese: "已執行測試",
+		LangJapanese:           "テストが終了しました",
+		LangSpanish:            "Pruebas ejecutadas",
+	},
+	MsgProgressLookup: {
+		LangEnglish:            "I’m looking up the relevant information.",
+		LangChinese:            "我正在查找相关资料。",
+		LangTraditionalChinese: "我正在查找相關資料。",
+		LangJapanese:           "関連する情報を調べています。",
+		LangSpanish:            "Estoy buscando información relacionada.",
+	},
+	MsgProgressWork: {
+		LangEnglish:            "I’m working on your request.",
+		LangChinese:            "我正在处理这项任务。",
+		LangTraditionalChinese: "我正在處理這項工作。",
+		LangJapanese:           "作業を進めています。",
+		LangSpanish:            "Estoy trabajando en tu solicitud.",
 	},
 
 	MsgStarting: {

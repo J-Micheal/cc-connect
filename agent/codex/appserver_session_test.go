@@ -1757,3 +1757,20 @@ func TestAppServerSession_PromptReloadOnResume(t *testing.T) {
 	send(s, "instructions have been removed", false, nil)
 	send(s, "", false, nil)
 }
+
+func TestAppServerSession_SeparatesCommentaryFromFinal(t *testing.T) {
+	s := newTransportTestSession(t)
+	s.handleItemCompleted(map[string]any{"type": "agentMessage", "phase": "commentary", "text": "Checking logs."})
+	s.handleItemCompleted(map[string]any{"type": "agentMessage", "phase": "final_answer", "text": "Result."})
+	s.completeTurn()
+	for _, want := range []core.Event{{Type: core.EventCommentary, Content: "Checking logs."}, {Type: core.EventText, Content: "Result."}, {Type: core.EventResult}} {
+		select {
+		case got := <-s.events:
+			if got.Type != want.Type || got.Content != want.Content {
+				t.Fatalf("event = %+v, want %+v", got, want)
+			}
+		default:
+			t.Fatal("missing event", want.Type)
+		}
+	}
+}

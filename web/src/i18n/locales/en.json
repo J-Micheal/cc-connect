@@ -529,6 +529,7 @@
       "idle": "Saved"
     },
     "event": {
+      "commentary": "Progress update",
       "thinking": "Thinking",
       "tool_use": "Tool started",
       "tool_result": "Tool finished",

@@ -585,6 +585,10 @@ func (s *appServerSession) storeContextUsage(usage *core.ContextUsage) {
 }
 
 func (s *appServerSession) Send(prompt string, messageID string, images []core.ImageAttachment, files []core.FileAttachment) error {
+	return s.sendWithContext(prompt, messageID, images, files, "")
+}
+
+func (s *appServerSession) sendWithContext(prompt string, messageID string, images []core.ImageAttachment, files []core.FileAttachment, fileContext string) error {
 	if !s.alive.Load() {
 		return fmt.Errorf("session is closed")
 	}
@@ -611,10 +615,10 @@ func (s *appServerSession) Send(prompt string, messageID string, images []core.I
 	}
 	prompt, hash := s.promptDelivery.prepare(threadID, prompt)
 	input := appServerUserInput(prompt, imagePaths)
-	return s.startTurn(threadID, input, turnRevision, hash)
+	return s.startTurn(threadID, input, turnRevision, hash, fileContext)
 }
 
-func (s *appServerSession) startTurn(threadID string, input []map[string]any, turnRevision uint64, hash string) error {
+func (s *appServerSession) startTurn(threadID string, input []map[string]any, turnRevision uint64, hash, fileContext string) error {
 	params := map[string]any{
 		"threadId": threadID,
 		"input":    input,
@@ -631,10 +635,15 @@ func (s *appServerSession) startTurn(threadID string, input []map[string]any, tu
 
 	// Codex keeps the supplied context across turns when this field is
 	// omitted. Keep it separate from user input, prompt hashes and steering.
-	if s.resumedWorkspaceContext != "" {
-		params["additionalContext"] = map[string]any{
-			"cc-connect-workspace": map[string]string{"kind": "application", "value": s.resumedWorkspaceContext},
+	if s.resumedWorkspaceContext != "" || fileContext != "" {
+		additional := make(map[string]any)
+		if s.resumedWorkspaceContext != "" {
+			additional["cc-connect-workspace"] = map[string]string{"kind": "application", "value": s.resumedWorkspaceContext}
 		}
+		if fileContext != "" {
+			additional["cc-connect-output"] = map[string]string{"kind": "application", "value": fileContext}
+		}
+		params["additionalContext"] = additional
 	}
 
 	var resp turnStartResponse
@@ -1404,7 +1413,11 @@ func (s *appServerSession) handleNotification(method string, paramsRaw json.RawM
 				}
 				s.failTurn(fmt.Errorf("%s", errMsg))
 			} else {
-				s.completeTurn()
+				if strings.EqualFold(notif.Turn.Status, "completed") {
+					s.completeTurn()
+				} else {
+					s.completeTurnWithStatus(core.ResultStatusUnknown)
+				}
 			}
 		}
 
@@ -1469,6 +1482,7 @@ func (s *appServerSession) acceptsTurnNotification(method, threadID, turnID stri
 
 func (s *appServerSession) handleItemStarted(item map[string]any) {
 	itemType, _ := item["type"].(string)
+	itemID, _ := item["id"].(string)
 	if itemType == "" {
 		return
 	}
@@ -1483,29 +1497,30 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 	switch itemType {
 	case "commandExecution":
 		command, _ := item["command"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Bash", ToolInput: command})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "Bash", ToolInput: command})
 
 	case "mcpToolCall":
 		server, _ := item["server"].(string)
 		tool, _ := item["tool"].(string)
 		name := strings.Trim(strings.Join([]string{server, tool}, ":"), ":")
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
 
 	case "webSearch":
 		query, _ := item["query"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "WebSearch", ToolInput: query})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "WebSearch", ToolInput: query})
 
 	case "dynamicToolCall":
 		tool, _ := item["tool"].(string)
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: tool, ToolInput: appServerJSON(item["arguments"])})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: tool, ToolInput: appServerJSON(item["arguments"])})
 
 	case "fileChange":
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "Patch", ToolInput: appServerJSON(item["changes"])})
+		s.emit(core.Event{Type: core.EventToolUse, RequestID: itemID, ToolName: "Patch", ToolInput: appServerJSON(item["changes"])})
 	}
 }
 
 func (s *appServerSession) handleItemCompleted(item map[string]any) {
 	itemType, _ := item["type"].(string)
+	itemID, _ := item["id"].(string)
 	if itemType == "" {
 		return
 	}
@@ -1523,6 +1538,10 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		}
 		text, _ := item["text"].(string)
 		if strings.TrimSpace(text) != "" {
+			if item["phase"] == "commentary" {
+				s.emit(core.Event{Type: core.EventCommentary, Content: text})
+				return
+			}
 			s.stateMu.Lock()
 			s.pendingMsgs = append(s.pendingMsgs, text)
 			s.stateMu.Unlock()
@@ -1540,6 +1559,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, exitCodePtr)
 		s.emit(core.Event{
 			Type:         core.EventToolResult,
+			RequestID:    itemID,
 			ToolName:     "Bash",
 			ToolInput:    command,
 			ToolResult:   truncate(strings.TrimSpace(output), 500),
@@ -1558,6 +1578,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
+			RequestID:   itemID,
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
@@ -1568,6 +1589,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		query, _ := item["query"].(string)
 		s.emit(core.Event{
 			Type:       core.EventToolResult,
+			RequestID:  itemID,
 			ToolName:   "WebSearch",
 			ToolResult: truncate(strings.TrimSpace(query), 500),
 		})
@@ -1579,6 +1601,7 @@ func (s *appServerSession) handleItemCompleted(item map[string]any) {
 		success := appServerToolSuccess(status, nil)
 		s.emit(core.Event{
 			Type:        core.EventToolResult,
+			RequestID:   itemID,
 			ToolName:    tool,
 			ToolResult:  truncate(strings.TrimSpace(result), 500),
 			ToolStatus:  strings.TrimSpace(status),
@@ -1818,6 +1841,10 @@ func rpcIDToInt64(v any) (int64, bool) {
 }
 
 func (s *appServerSession) completeTurn() {
+	s.completeTurnWithStatus(core.ResultStatusSuccess)
+}
+
+func (s *appServerSession) completeTurnWithStatus(status core.ResultStatus) {
 	s.stateMu.Lock()
 	if s.currentTurn == "" {
 		s.stateMu.Unlock()
@@ -1827,7 +1854,7 @@ func (s *appServerSession) completeTurn() {
 	s.turnRevision++
 	s.stateMu.Unlock()
 	s.flushPendingAsText()
-	s.emit(core.Event{Type: core.EventResult, SessionID: s.CurrentSessionID(), Done: true})
+	s.emit(core.Event{Type: core.EventResult, SessionID: s.CurrentSessionID(), Done: true, ResultStatus: status})
 }
 
 func (s *appServerSession) failTurn(err error) bool {
